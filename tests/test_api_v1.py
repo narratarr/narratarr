@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from narratarr import api, apiv1, audible, auth, db, tokens, users, wanted
+from narratarr import api, apiv1, audible, auth, config, db, tokens, users, wanted
 
 pytestmark = pytest.mark.real_auth
 
@@ -790,3 +790,102 @@ def test_an_apps_listener_request_waits_for_approval(app, kid):
     assert db.get(req["id"])["status"] == "requested"
     # To an app it's still "wanted" (the API's statuses don't change), with a message saying why.
     assert req["status"] == "wanted" and req["message"] == "Waiting for an admin to approve it."
+
+
+# ---- the install's API key: the Sonarr-style header, for tools that can't sign in -------------
+
+def key(app):
+    return {"X-API-Key": config.load().api_key}
+
+
+def test_a_fresh_install_has_an_api_key_and_keeps_it(app):
+    first = config.load().api_key
+    assert len(first) == 32 and all(c in "0123456789abcdef" for c in first)
+    config._settings = None  # as if the process restarted
+    assert config.load().api_key == first, "a key that changes on restart is useless"
+
+
+def test_the_api_key_reads_the_library_without_signing_in(app, people):
+    db.insert({"title": "Dune", "author": "Frank Herbert", "kind": "audiobook", "source": "audiobookbay",
+               "source_url": "https://example.test/dune", "status": "completed"})
+    books = app.get("/api/v1/library", headers=key(app))
+    assert books.status_code == 200, books.text
+    assert [b["title"] for b in books.json()["items"]] == ["Dune"]
+    assert books.json()["total"] == 1
+    assert app.get("/api/v1/library/stats", headers=key(app)).json()["completed"] == 1
+    one = books.json()["items"][0]
+    assert app.get(f"/api/v1/library/{one['id']}", headers=key(app)).json()["title"] == "Dune"
+
+
+def test_a_wrong_api_key_is_a_401_and_says_nothing_useful(app, people):
+    r = app.get("/api/v1/library", headers={"X-API-Key": "0" * 32})
+    assert r.status_code == 401
+    assert err(r) == "unauthorized"  # the same answer as no credentials at all
+
+
+def test_an_empty_stored_key_never_matches_an_empty_header(app, monkeypatch):
+    config.load()
+    monkeypatch.setattr(config.load(), "api_key", "")
+    assert app.get("/api/v1/library", headers={"X-API-Key": ""}).status_code == 401
+
+
+def test_no_key_header_still_uses_the_bearer_token(app, people):
+    t = login(app, "kid", "listen-only")
+    assert app.get("/api/v1/library", headers=bearer(t["access_token"])).status_code == 200
+
+
+def test_a_wrong_key_falls_through_to_the_bearer_token(app, people):
+    """The brief's rule: a header that doesn't match is not a refusal, it is a miss."""
+    t = login(app, "kid", "listen-only")
+    headers = {**bearer(t["access_token"]), "X-API-Key": "0" * 32}
+    assert app.get("/api/v1/library", headers=headers).status_code == 200
+
+
+def test_the_key_is_masked_wherever_settings_are_public(app, people):
+    public = config.load().public()
+    assert public["api_key"] != config.load().api_key
+    assert public["api_key"].startswith("•") and public["api_key"].endswith(config.load().api_key[-4:])
+
+
+def test_only_an_admin_can_read_the_key(app, people):
+    """A listener is signed in but must not be able to lift an admin credential off the API."""
+    t = login(app, "kid", "listen-only")
+    r = app.get("/api/v1/settings/api-key", headers=bearer(t["access_token"]))
+    assert r.status_code == 403 and err(r) == "forbidden"
+
+
+def test_an_admin_reads_the_key_over_the_api(app, people):
+    t = login(app, "desmond", "correct horse")
+    r = app.get("/api/v1/settings/api-key", headers=bearer(t["access_token"]))
+    assert r.status_code == 200 and r.json()["api_key"] == config.load().api_key
+
+
+def test_regenerating_replaces_the_key_and_the_old_one_stops_working(app, people):
+    t = login(app, "desmond", "correct horse")
+    old = config.load().api_key
+    r = app.post("/api/v1/settings/api-key/regenerate", headers=bearer(t["access_token"]))
+    assert r.status_code == 200, r.text
+    new = r.json()["api_key"]
+    assert new != old and len(new) == 32
+    assert app.get("/api/v1/library", headers={"X-API-Key": new}).status_code == 200
+    assert app.get("/api/v1/library", headers={"X-API-Key": old}).status_code == 401
+    config._settings = None  # the new key is the one on disk, not just in memory
+    assert config.load().api_key == new
+
+
+def test_a_listener_cannot_regenerate_the_key(app, people):
+    t = login(app, "kid", "listen-only")
+    before = config.load().api_key
+    r = app.post("/api/v1/settings/api-key/regenerate", headers=bearer(t["access_token"]))
+    assert r.status_code == 403
+    assert config.load().api_key == before
+
+
+def test_the_key_also_opens_the_route_that_reads_it(app, people):
+    """An admin-equivalent key, so it can fetch itself back without a login."""
+    assert app.get("/api/v1/settings/api-key", headers=key(app)).json()["api_key"] == config.load().api_key
+
+
+def test_the_new_routes_are_in_the_contract(app):
+    paths = app.get("/api/v1/openapi.json").json()["paths"]
+    assert "/settings/api-key" in paths and "/settings/api-key/regenerate" in paths

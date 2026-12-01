@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import os
 import re
 import threading
@@ -23,6 +24,10 @@ if "NARRATARR_DATA" not in os.environ and not DATA_DIR.exists() and _OLD_DATA_DI
 
 @dataclass
 class Settings:
+    # A static key for the v1 API, the way Sonarr and Radarr have one: point an external tool at the
+    # install without it having to sign in and rotate tokens. Generated on first run, kept forever
+    # unless someone regenerates it.
+    api_key: str = ""
     rd_api_key: str = ""
     library_dir: str = os.environ.get("NARRATARR_LIBRARY") or str(Path.home() / "Audiobooks")
     folder_template: str = "{author}/{title}"
@@ -176,7 +181,7 @@ class Settings:
 # user's own account elsewhere. Only the code that connects and disconnects that account writes them.
 SERVER_ONLY = ("hardcover_access_token", "hardcover_refresh_token", "hardcover_token_expires")
 SECRETS = (
-    "rd_api_key", "ad_api_key", "tb_api_key", "pm_api_key", "audiobookshelf_token", "brave_api_key", "prowlarr_api_key", "sabnzbd_api_key",
+    "api_key", "rd_api_key", "ad_api_key", "tb_api_key", "pm_api_key", "audiobookshelf_token", "brave_api_key", "prowlarr_api_key", "sabnzbd_api_key",
     "nzbget_password", "qbittorrent_password", "transmission_password", "deluge_password", "torznab_api_key",
 )
 CHOICES = {
@@ -230,6 +235,11 @@ def load() -> Settings:
                         setattr(_settings, k, as_bool(v) if isinstance(known[k].default, bool) else v)
             migrate_clients(_settings)
         return _settings
+
+
+def regenerate_api_key() -> str:
+    """A fresh key for this install, persisted. Whatever was using the old one stops working."""
+    return update({"api_key": secrets.token_hex(16)}).api_key
 
 
 def as_bool(v) -> bool:
