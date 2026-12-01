@@ -99,6 +99,46 @@ Replies `204`. Every token from this sign-in stops working.
 
 `GET /api/v1/me` returns `{"user": {…}, "app": {"id": 7, "name": "Fable Frog on Sam's iPhone"}}`. A user's `role` is `admin` or `listener`; both can search, request and follow requests.
 
+## Using an API key instead of signing in
+
+For a tool that just reads the library — a dashboard, a Home Assistant sensor, a script on a cron —
+signing in and refreshing a token is a lot of machinery. Every install has one static key for that,
+the way Sonarr and Radarr do. Send it as `X-API-Key` and skip the login:
+
+```http
+GET /api/v1/library
+X-API-Key: 3f9c1b8e6a24d7c05e2b9f4a8d16c730
+```
+
+The key is **admin-equivalent**: anything the API lets an admin do, the key can do. Treat it like a
+password, and use HTTPS. Requests made with it are attributed to `api`, not to a person.
+
+**Where to find it.** Narratarr generates one on first run. An admin can read it with
+`GET /api/v1/settings/api-key`, or from Settings in the web UI. A listener cannot read it: someone
+who can only listen shouldn't be able to lift an admin credential off the API.
+
+```http
+GET /api/v1/settings/api-key
+Authorization: Bearer ***
+
+{"api_key": "3f9c1b8e6a24d7c05e2b9f4a8d16c730"}
+```
+
+**Replacing it.** `POST /api/v1/settings/api-key/regenerate` (admin) returns a new key and the old
+one stops working immediately. Do that whenever a key has been somewhere it shouldn't have been —
+pasted into a chat, committed to a repo, left in a screenshot.
+
+```http
+POST /api/v1/settings/api-key/regenerate
+Authorization: Bearer ***
+
+{"api_key": "8b1d4f7a2c95e3607ad4b8f1c29e6d05"}
+```
+
+If an `X-API-Key` header doesn't match, the request falls through to the normal token or session
+check rather than being refused outright, so a client that sends a stale key and a good bearer token
+still works. With no other credentials it is the usual `401`.
+
 ## Finding a book
 
 ```http

@@ -8,6 +8,12 @@ All notable changes to Narratarr. The app shows this under **Settings → Update
 
 ## Unreleased
 
+- **An API key, for tools that only want to read the library.** Signing in and refreshing a token is the
+  wrong amount of machinery for a dashboard or a cron script, so every install now has one static key,
+  sent as `X-API-Key`, the way Sonarr and Radarr do it. It is generated on first run and stays put; an admin
+  can read it with `GET /api/v1/settings/api-key` and replace it with `POST /api/v1/settings/api-key/regenerate`
+  (the old one stops working at once). It is admin-equivalent, so treat it like a password.
+
 - **A download client that is briefly unreachable no longer costs the book.** Narratarr used to fail a book the
   moment its download client refused a connection, which left a finished torrent sitting in the client with
   nobody to import it: restarting Deluge for a minute stranded two audiobooks, and nothing retried them. That

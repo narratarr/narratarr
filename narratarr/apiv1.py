@@ -21,6 +21,7 @@ Security, in short:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import sqlite3
 import time
@@ -34,7 +35,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import audible, auth, db, notify, tokens, updates, users, wanted
+from . import audible, auth, config, db, notify, tokens, updates, users, wanted
 
 log = logging.getLogger("narratarr.api.v1")
 
@@ -128,7 +129,18 @@ def _ip(request: Request) -> str:
 
 
 async def caller(request: Request) -> dict:
-    """The signed-in person: from an access token, or from a web session (handy for trying the API out)."""
+    """The signed-in person: from an API key, an access token, or a web session (handy for trying the API out)."""
+    apikey = request.headers.get("x-api-key")
+    if apikey:
+        expected = config.load().api_key
+        # An empty stored key must never match an empty header, and the comparison is constant-time
+        # because this string is the whole of the authorisation.
+        if expected and hmac.compare_digest(apikey, expected):
+            # The key belongs to the install, not to a person. Id 0 is not a real user: anything that
+            # writes a "who asked for this" column records 0, which reads as "the API".
+            user = {"id": 0, "username": "api", "role": "admin"}
+            request.state.user, request.state.grant = user, None
+            return user
     header = request.headers.get("authorization")
     if header is not None:
         scheme, _, credential = header.strip().partition(" ")
@@ -647,6 +659,9 @@ class LibraryBookOut(_Out):
     available_at: str | None
 
 
+class ApiKeyOut(_Out):
+    api_key: str = Field(description="The key for this install. Send it as X-API-Key.")
+
 class LibraryStatsOut(_Out):
     total: int = Field(description="Every book Narratarr knows about.")
     completed: int = Field(description="Books that are in the library and ready to listen to.")
@@ -744,6 +759,28 @@ async def list_library(
 
 
 v1.include_router(public)
+# ---- the install's API key (for tools that can't sign in) -------------------------------------
+
+
+@private.get("/settings/api-key", tags=["Settings"], response_model=ApiKeyOut,
+             summary="The API key for this install")
+async def read_api_key(me: Caller):
+    """Admin only: this key is as good as an admin's password, so a signed-in listener can't read it."""
+    if me["role"] != "admin":
+        raise ApiError(403, "forbidden", "Only an admin can read the API key.")
+    return {"api_key": config.load().api_key}
+
+
+@private.post("/settings/api-key/regenerate", tags=["Settings"], response_model=ApiKeyOut,
+              summary="Replace the API key. The old one stops working immediately")
+async def regenerate_api_key(me: Caller):
+    if me["role"] != "admin":
+        raise ApiError(403, "forbidden", "Only an admin can replace the API key.")
+    key = config.regenerate_api_key()
+    log.info("%s replaced the API key", me["username"])
+    return {"api_key": key}
+
+
 v1.include_router(private)
 
 # Paths an app may call without signing in. Every other route must need a signed-in person
