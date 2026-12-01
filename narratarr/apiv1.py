@@ -21,6 +21,7 @@ Security, in short:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import sqlite3
 import time
@@ -34,7 +35,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import audible, auth, db, notify, tokens, updates, users, wanted
+from . import audible, auth, config, db, notify, tokens, updates, users, wanted
 
 log = logging.getLogger("narratarr.api.v1")
 
@@ -128,7 +129,18 @@ def _ip(request: Request) -> str:
 
 
 async def caller(request: Request) -> dict:
-    """The signed-in person: from an access token, or from a web session (handy for trying the API out)."""
+    """The signed-in person: from an API key, an access token, or a web session (handy for trying the API out)."""
+    apikey = request.headers.get("x-api-key")
+    if apikey:
+        expected = config.load().api_key
+        # An empty stored key must never match an empty header, and the comparison is constant-time
+        # because this string is the whole of the authorisation.
+        if expected and hmac.compare_digest(apikey, expected):
+            # The key belongs to the install, not to a person. Id 0 is not a real user: anything that
+            # writes a "who asked for this" column records 0, which reads as "the API".
+            user = {"id": 0, "username": "api", "role": "admin"}
+            request.state.user, request.state.grant = user, None
+            return user
     header = request.headers.get("authorization")
     if header is not None:
         scheme, _, credential = header.strip().partition(" ")
@@ -621,7 +633,203 @@ async def cancel_request(me: Caller, request_id: Annotated[int, Path(ge=1, le=2*
     return Response(status_code=204)
 
 
+# ---- library (read-only view of what Narratarr has) -----------------------------------------------
+
+
+class LibraryBookOut(_Out):
+    id: int
+    asin: str | None = Field(description="Null for books that didn't come from Audible's catalog.")
+    format: Format = Field(description="audiobook or ebook.")
+    title: str
+    authors: list[str]
+    narrators: list[str]
+    series: list[SeriesOut]
+    cover_url: str | None
+    status: Status = Field(description="wanted: looking for a release. downloading: on its way. "
+                                       "available: in the library. failed: see message.")
+    stage: Stage | None = Field(description="While downloading: where it's got to.")
+    progress: float | None = Field(description="While downloading: 0 to 100.")
+    speed: int | None = Field(description="While downloading: bytes per second.")
+    message: str | None
+    size: str | None = Field(description="File size as a human-readable string.")
+    length: str | None = Field(description="Runtime as a human-readable string.")
+    requested_by: RequesterOut | None
+    requested_at: str = Field(description="ISO 8601, UTC.")
+    updated_at: str
+    available_at: str | None
+
+
+class ApiKeyOut(_Out):
+    api_key: str = Field(description="The key for this install. Send it as X-API-Key.")
+
+class LibraryStatsOut(_Out):
+    total: int = Field(description="Every book Narratarr knows about.")
+    completed: int = Field(description="Books that are in the library and ready to listen to.")
+    active: int = Field(description="Books currently downloading or being processed.")
+    wanted: int = Field(description="Books wanted but not yet found.")
+    failed: int = Field(description="Books that failed to download.")
+    requested: int = Field(description="Books waiting for an admin to approve.")
+    by_category: dict[str, int] = Field(
+        description="Books per category, biggest first. A book in two categories counts in both, and "
+                    "a book the sources gave no category for is in none of them.")
+
+
+class LibrarySummaryOut(LibraryStatsOut):
+    """Everything a dashboard shows about the library, in one request."""
+    by_format: dict[str, int] = Field(description="Audiobook and ebook counts.")
+    by_status: dict[str, int] = Field(description="wanted, downloading, available, failed.")
+
+
+def _breakdowns(books: list[dict]) -> dict:
+    """Counts by category, format and status. One pass over rows the caller already has."""
+    cats: dict[str, int] = {}
+    fmt: dict[str, int] = {}
+    status: dict[str, int] = {}
+    for b in books:
+        for c in b.get("categories") or []:
+            if isinstance(c, str) and c.strip():
+                cats[c.strip()] = cats.get(c.strip(), 0) + 1
+        kind = wanted.kind_of(b)
+        fmt[kind] = fmt.get(kind, 0) + 1
+        st = public_status(b["status"])
+        status[st] = status.get(st, 0) + 1
+    return {
+        "by_category": dict(sorted(cats.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "by_format": {k: fmt.get(k, 0) for k in ("audiobook", "ebook")},
+        "by_status": {k: status.get(k, 0) for k in STATUSES},
+    }
+
+
+def library_book_out(b: dict, names: dict[int, str]) -> dict:
+    """One book in the library: what it is, and how far it's got."""
+    status = public_status(b["status"])
+    by = b.get("requested_by")
+    return {
+        "id": b["id"],
+        "asin": b.get("asin") or None,
+        "format": wanted.kind_of(b),
+        "title": b["title"],
+        "authors": _names(b["author"]),
+        "narrators": list(b.get("narrators") or []),
+        "series": _series(b.get("series") or []),
+        "cover_url": _http_url(b.get("cover_url") or ""),
+        "status": status,
+        "stage": STAGES.get(b["status"]) if status == "downloading" else None,
+        "progress": round(float(b.get("progress") or 0), 1) if status == "downloading" else None,
+        "speed": int(b.get("speed") or 0) if status == "downloading" else None,
+        "message": ("Waiting for an admin to approve it." if b["status"] == "requested"
+                    else b.get("error") if status == "failed" else b.get("search_note") if status == "wanted"
+                    else b.get("detail")) or None,
+        "size": b.get("size") or None,
+        "length": b.get("length") or None,
+        "requested_by": {"id": by, "username": names[by]} if by in names else None,
+        "requested_at": _iso(b["added_at"]),
+        "updated_at": _iso(b["updated_at"]),
+        "available_at": _iso(b.get("completed_at")) if status == "available" else None,
+    }
+
+
+class LibraryBooksOut(_Out):
+    items: list[LibraryBookOut]
+    total: int
+    limit: int
+    offset: int
+
+
+@private.get("/library/stats", tags=["Library"], response_model=LibraryStatsOut,
+             summary="Counts of every book by state, and by category")
+async def library_stats(me: Caller):
+    s = db.stats()
+    return {**s, "by_category": _breakdowns(db.list_books())["by_category"]}
+
+
+@private.get("/library/summary", tags=["Library"], response_model=LibrarySummaryOut,
+             summary="Everything a dashboard shows about the library, in one request")
+async def library_summary(me: Caller):
+    """One call for Homarr or Home Assistant: the six counts, plus per-category, per-format and
+    per-status breakdowns. A dashboard sensor that shows several numbers shouldn't need several URLs."""
+    return {**db.stats(), **_breakdowns(db.list_books())}
+
+
+def _only(books: list[dict], statuses: set[str]) -> dict:
+    picked = [b for b in books if public_status(b["status"]) in statuses]
+    names = _usernames()
+    return {"items": [library_book_out(b, names) for b in picked], "total": len(picked),
+            "limit": len(picked), "offset": 0}
+
+
+@private.get("/library/downloads", tags=["Library"], response_model=LibraryBooksOut,
+             summary="Books downloading right now, with progress and speed")
+async def library_downloads(me: Caller):
+    return _only(db.list_books(), {"downloading"})
+
+
+@private.get("/library/missing", tags=["Library"], response_model=LibraryBooksOut,
+             summary="Books Narratarr is still looking for")
+async def library_missing(me: Caller):
+    return _only(db.list_books(), {"wanted"})
+
+
+@private.get("/library/{book_id}", tags=["Library"], response_model=LibraryBookOut,
+             summary="One book in the library")
+async def get_library_book(me: Caller, book_id: Annotated[int, Path(ge=1, le=2**62)]):
+    b = db.get(book_id)
+    if not b:
+        raise ApiError(404, "not_found", "There's no book with that id.")
+    return library_book_out(b, _usernames())
+
+
+@private.get("/library", tags=["Library"], response_model=LibraryBooksOut,
+             summary="The books in the library, newest first")
+async def list_library(
+    me: Caller,
+    status: Annotated[str | None, Query(description="Comma-separated: wanted, downloading, available, failed.")] = None,
+    format: Annotated[Literal["audiobook", "ebook", "all"],
+                      Query(description="Which format to list: audiobook (the default, as before 0.7.0), ebook, "
+                                        "or all.")] = "all",
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+):
+    wanted_statuses = None
+    if status:
+        wanted_statuses = {s.strip() for s in status.split(",") if s.strip()}
+        unknown = wanted_statuses - set(STATUSES)
+        if unknown:
+            raise ApiError(422, "validation_error", f"Unknown status: {', '.join(sorted(unknown))}.",
+                           fields=[{"field": "status", "message": f"one or more of: {', '.join(STATUSES)}"}])
+    books = db.list_books()
+    books = [b for b in books
+             if (not wanted_statuses or public_status(b["status"]) in wanted_statuses)
+             and format in ("all", wanted.kind_of(b))]
+    books.sort(key=lambda b: b["updated_at"], reverse=True)
+    names = _usernames()
+    return {"items": [library_book_out(b, names) for b in books[offset:offset + limit]],
+            "total": len(books), "limit": limit, "offset": offset}
+
+
 v1.include_router(public)
+# ---- the install's API key (for tools that can't sign in) -------------------------------------
+
+
+@private.get("/settings/api-key", tags=["Settings"], response_model=ApiKeyOut,
+             summary="The API key for this install")
+async def read_api_key(me: Caller):
+    """Admin only: this key is as good as an admin's password, so a signed-in listener can't read it."""
+    if me["role"] != "admin":
+        raise ApiError(403, "forbidden", "Only an admin can read the API key.")
+    return {"api_key": config.load().api_key}
+
+
+@private.post("/settings/api-key/regenerate", tags=["Settings"], response_model=ApiKeyOut,
+              summary="Replace the API key. The old one stops working immediately")
+async def regenerate_api_key(me: Caller):
+    if me["role"] != "admin":
+        raise ApiError(403, "forbidden", "Only an admin can replace the API key.")
+    key = config.regenerate_api_key()
+    log.info("%s replaced the API key", me["username"])
+    return {"api_key": key}
+
+
 v1.include_router(private)
 
 # Paths an app may call without signing in. Every other route must need a signed-in person
