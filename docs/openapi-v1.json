@@ -476,6 +476,14 @@
             "title": "Active",
             "type": "integer"
           },
+          "by_category": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Books per category, biggest first. A book in two categories counts in both, and a book the sources gave no category for is in none of them.",
+            "title": "By Category",
+            "type": "object"
+          },
           "completed": {
             "description": "Books that are in the library and ready to listen to.",
             "title": "Completed",
@@ -508,9 +516,83 @@
           "active",
           "wanted",
           "failed",
-          "requested"
+          "requested",
+          "by_category"
         ],
         "title": "LibraryStatsOut",
+        "type": "object"
+      },
+      "LibrarySummaryOut": {
+        "additionalProperties": false,
+        "description": "Everything a dashboard shows about the library, in one request.",
+        "properties": {
+          "active": {
+            "description": "Books currently downloading or being processed.",
+            "title": "Active",
+            "type": "integer"
+          },
+          "by_category": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Books per category, biggest first. A book in two categories counts in both, and a book the sources gave no category for is in none of them.",
+            "title": "By Category",
+            "type": "object"
+          },
+          "by_format": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Audiobook and ebook counts.",
+            "title": "By Format",
+            "type": "object"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "wanted, downloading, available, failed.",
+            "title": "By Status",
+            "type": "object"
+          },
+          "completed": {
+            "description": "Books that are in the library and ready to listen to.",
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Books that failed to download.",
+            "title": "Failed",
+            "type": "integer"
+          },
+          "requested": {
+            "description": "Books waiting for an admin to approve.",
+            "title": "Requested",
+            "type": "integer"
+          },
+          "total": {
+            "description": "Every book Narratarr knows about.",
+            "title": "Total",
+            "type": "integer"
+          },
+          "wanted": {
+            "description": "Books wanted but not yet found.",
+            "title": "Wanted",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "completed",
+          "active",
+          "wanted",
+          "failed",
+          "requested",
+          "by_category",
+          "by_format",
+          "by_status"
+        ],
+        "title": "LibrarySummaryOut",
         "type": "object"
       },
       "Login": {
@@ -1596,6 +1678,208 @@
         ]
       }
     },
+    "/library/downloads": {
+      "get": {
+        "operationId": "library_downloads_library_downloads_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryBooksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Books downloading right now, with progress and speed",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
+    "/library/missing": {
+      "get": {
+        "operationId": "library_missing_library_missing_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryBooksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Books Narratarr is still looking for",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
     "/library/stats": {
       "get": {
         "operationId": "library_stats_library_stats_get",
@@ -1691,7 +1975,109 @@
             "description": "Bad Gateway"
           }
         },
-        "summary": "Counts of every book by state",
+        "summary": "Counts of every book by state, and by category",
+        "tags": [
+          "Library"
+        ]
+      }
+    },
+    "/library/summary": {
+      "get": {
+        "description": "One call for Homarr or Home Assistant: the six counts, plus per-category, per-format and\nper-status breakdowns. A dashboard sensor that shows several numbers shouldn't need several URLs.",
+        "operationId": "library_summary_library_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySummaryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Everything a dashboard shows about the library, in one request",
         "tags": [
           "Library"
         ]

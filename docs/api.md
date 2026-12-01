@@ -258,6 +258,107 @@ DELETE /api/v1/requests/{id}
 
 Replies `204`. This stops a download in progress and removes the request. Only the person who requested it, or an admin, can cancel it (`403 forbidden` otherwise). Books already in the library can't be removed through the API (`409 conflict`).
 
+## Reading the library
+
+Four read-only views of what Narratarr has. All of them take the API key, so a dashboard needs no
+login.
+
+| path | what it answers |
+| --- | --- |
+| `GET /library` | the books, newest first. `?status=`, `?format=`, `?limit=`, `?offset=` |
+| `GET /library/summary` | every number a dashboard shows, in one call |
+| `GET /library/downloads` | just what is downloading, with progress and speed |
+| `GET /library/missing` | just what Narratarr is still looking for |
+
+`/library/summary` is the one to use when a dashboard wants several numbers, because Homarr and Home
+Assistant sensors each get one URL:
+
+```http
+GET /api/v1/library/summary
+X-API-Key: 3f9c1b8e6a24d7c05e2b9f4a8d16c730
+```
+
+```json
+{
+  "total": 412,
+  "completed": 388,
+  "active": 2,
+  "wanted": 19,
+  "failed": 3,
+  "requested": 0,
+  "by_category": {"Science Fiction": 96, "Fantasy": 71, "History": 12},
+  "by_format": {"audiobook": 350, "ebook": 62},
+  "by_status": {"wanted": 19, "downloading": 2, "available": 388, "failed": 3}
+}
+```
+
+`by_category` is biggest first. A book in two categories counts in both, and a book the sources gave
+no category for is in none of them, so the category counts can add up to more than `total` and can
+also add up to less. `by_format` and `by_status` always carry every key, so a dashboard can read a
+number without checking that it exists.
+
+### Homarr
+
+Add the widget, or a **Custom API** widget, with:
+
+- URL: `http://narratarr.local:8484/api/v1/library/summary`
+- Method: `GET`
+- Header: `X-API-Key: <your key>`
+
+Then map the sensor to `$.total`, `$.active` or `$.wanted`. For a book count per shelf, point a second
+widget at `/api/v1/library/downloads` and use `$.total`, which is the number of books downloading right
+now.
+
+### Home Assistant
+
+`rest` sensors, one URL each, all with the same key:
+
+```yaml
+sensor:
+  - platform: rest
+    name: Narratarr library
+    resource: http://narratarr.local:8484/api/v1/library/summary
+    headers:
+      X-API-Key: !secret narratarr_api_key
+    value_template: "{{ value_json.completed }}"
+    json_attributes:
+      - active
+      - wanted
+      - failed
+      - by_format
+    scan_interval: 300
+
+  - platform: rest
+    name: Narratarr downloading
+    resource: http://narratarr.local:8484/api/v1/library/downloads
+    headers:
+      X-API-Key: !secret narratarr_api_key
+    value_template: "{{ value_json.total }}"
+    scan_interval: 60
+```
+
+Put the key in `secrets.yaml` (`narratarr_api_key: 3f9c…`) rather than in the sensor, and keep
+`scan_interval` in minutes: the key doesn't rate limit, but there is no reason to ask a home server
+every five seconds.
+
+### Downloads and missing
+
+Both return the same book shape as `/library`, so a dashboard that already parses one parses the
+other:
+
+```json
+{
+  "items": [
+    {"id": 41, "title": "The Dispossessed", "status": "downloading", "stage": "downloading",
+     "progress": 42.5, "speed": 1250000, "cover_url": "https://…", "authors": ["Ursula K. Le Guin"]}
+  ],
+  "total": 1, "limit": 1, "offset": 0
+}
+```
+
+`progress` is 0 to 100, `speed` is bytes per second, and both are `null` for a book that is not
+downloading.
+
 ## Errors
 
 Every error has the same shape:

@@ -669,6 +669,35 @@ class LibraryStatsOut(_Out):
     wanted: int = Field(description="Books wanted but not yet found.")
     failed: int = Field(description="Books that failed to download.")
     requested: int = Field(description="Books waiting for an admin to approve.")
+    by_category: dict[str, int] = Field(
+        description="Books per category, biggest first. A book in two categories counts in both, and "
+                    "a book the sources gave no category for is in none of them.")
+
+
+class LibrarySummaryOut(LibraryStatsOut):
+    """Everything a dashboard shows about the library, in one request."""
+    by_format: dict[str, int] = Field(description="Audiobook and ebook counts.")
+    by_status: dict[str, int] = Field(description="wanted, downloading, available, failed.")
+
+
+def _breakdowns(books: list[dict]) -> dict:
+    """Counts by category, format and status. One pass over rows the caller already has."""
+    cats: dict[str, int] = {}
+    fmt: dict[str, int] = {}
+    status: dict[str, int] = {}
+    for b in books:
+        for c in b.get("categories") or []:
+            if isinstance(c, str) and c.strip():
+                cats[c.strip()] = cats.get(c.strip(), 0) + 1
+        kind = wanted.kind_of(b)
+        fmt[kind] = fmt.get(kind, 0) + 1
+        st = public_status(b["status"])
+        status[st] = status.get(st, 0) + 1
+    return {
+        "by_category": dict(sorted(cats.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "by_format": {k: fmt.get(k, 0) for k in ("audiobook", "ebook")},
+        "by_status": {k: status.get(k, 0) for k in STATUSES},
+    }
 
 
 def library_book_out(b: dict, names: dict[int, str]) -> dict:
@@ -708,17 +737,37 @@ class LibraryBooksOut(_Out):
 
 
 @private.get("/library/stats", tags=["Library"], response_model=LibraryStatsOut,
-             summary="Counts of every book by state")
+             summary="Counts of every book by state, and by category")
 async def library_stats(me: Caller):
     s = db.stats()
-    return {
-        "total": s["total"],
-        "completed": s["completed"],
-        "active": s["active"],
-        "wanted": s["wanted"],
-        "failed": s["failed"],
-        "requested": s["requested"],
-    }
+    return {**s, "by_category": _breakdowns(db.list_books())["by_category"]}
+
+
+@private.get("/library/summary", tags=["Library"], response_model=LibrarySummaryOut,
+             summary="Everything a dashboard shows about the library, in one request")
+async def library_summary(me: Caller):
+    """One call for Homarr or Home Assistant: the six counts, plus per-category, per-format and
+    per-status breakdowns. A dashboard sensor that shows several numbers shouldn't need several URLs."""
+    return {**db.stats(), **_breakdowns(db.list_books())}
+
+
+def _only(books: list[dict], statuses: set[str]) -> dict:
+    picked = [b for b in books if public_status(b["status"]) in statuses]
+    names = _usernames()
+    return {"items": [library_book_out(b, names) for b in picked], "total": len(picked),
+            "limit": len(picked), "offset": 0}
+
+
+@private.get("/library/downloads", tags=["Library"], response_model=LibraryBooksOut,
+             summary="Books downloading right now, with progress and speed")
+async def library_downloads(me: Caller):
+    return _only(db.list_books(), {"downloading"})
+
+
+@private.get("/library/missing", tags=["Library"], response_model=LibraryBooksOut,
+             summary="Books Narratarr is still looking for")
+async def library_missing(me: Caller):
+    return _only(db.list_books(), {"wanted"})
 
 
 @private.get("/library/{book_id}", tags=["Library"], response_model=LibraryBookOut,
