@@ -621,6 +621,128 @@ async def cancel_request(me: Caller, request_id: Annotated[int, Path(ge=1, le=2*
     return Response(status_code=204)
 
 
+# ---- library (read-only view of what Narratarr has) -----------------------------------------------
+
+
+class LibraryBookOut(_Out):
+    id: int
+    asin: str | None = Field(description="Null for books that didn't come from Audible's catalog.")
+    format: Format = Field(description="audiobook or ebook.")
+    title: str
+    authors: list[str]
+    narrators: list[str]
+    series: list[SeriesOut]
+    cover_url: str | None
+    status: Status = Field(description="wanted: looking for a release. downloading: on its way. "
+                                       "available: in the library. failed: see message.")
+    stage: Stage | None = Field(description="While downloading: where it's got to.")
+    progress: float | None = Field(description="While downloading: 0 to 100.")
+    speed: int | None = Field(description="While downloading: bytes per second.")
+    message: str | None
+    size: str | None = Field(description="File size as a human-readable string.")
+    length: str | None = Field(description="Runtime as a human-readable string.")
+    requested_by: RequesterOut | None
+    requested_at: str = Field(description="ISO 8601, UTC.")
+    updated_at: str
+    available_at: str | None
+
+
+class LibraryStatsOut(_Out):
+    total: int = Field(description="Every book Narratarr knows about.")
+    completed: int = Field(description="Books that are in the library and ready to listen to.")
+    active: int = Field(description="Books currently downloading or being processed.")
+    wanted: int = Field(description="Books wanted but not yet found.")
+    failed: int = Field(description="Books that failed to download.")
+    requested: int = Field(description="Books waiting for an admin to approve.")
+
+
+def library_book_out(b: dict, names: dict[int, str]) -> dict:
+    """One book in the library: what it is, and how far it's got."""
+    status = public_status(b["status"])
+    by = b.get("requested_by")
+    return {
+        "id": b["id"],
+        "asin": b.get("asin") or None,
+        "format": wanted.kind_of(b),
+        "title": b["title"],
+        "authors": _names(b["author"]),
+        "narrators": list(b.get("narrators") or []),
+        "series": _series(b.get("series") or []),
+        "cover_url": _http_url(b.get("cover_url") or ""),
+        "status": status,
+        "stage": STAGES.get(b["status"]) if status == "downloading" else None,
+        "progress": round(float(b.get("progress") or 0), 1) if status == "downloading" else None,
+        "speed": int(b.get("speed") or 0) if status == "downloading" else None,
+        "message": ("Waiting for an admin to approve it." if b["status"] == "requested"
+                    else b.get("error") if status == "failed" else b.get("search_note") if status == "wanted"
+                    else b.get("detail")) or None,
+        "size": b.get("size") or None,
+        "length": b.get("length") or None,
+        "requested_by": {"id": by, "username": names[by]} if by in names else None,
+        "requested_at": _iso(b["added_at"]),
+        "updated_at": _iso(b["updated_at"]),
+        "available_at": _iso(b.get("completed_at")) if status == "available" else None,
+    }
+
+
+class LibraryBooksOut(_Out):
+    items: list[LibraryBookOut]
+    total: int
+    limit: int
+    offset: int
+
+
+@private.get("/library/stats", tags=["Library"], response_model=LibraryStatsOut,
+             summary="Counts of every book by state")
+async def library_stats(me: Caller):
+    s = db.stats()
+    return {
+        "total": s["total"],
+        "completed": s["completed"],
+        "active": s["active"],
+        "wanted": s["wanted"],
+        "failed": s["failed"],
+        "requested": s["requested"],
+    }
+
+
+@private.get("/library/{book_id}", tags=["Library"], response_model=LibraryBookOut,
+             summary="One book in the library")
+async def get_library_book(me: Caller, book_id: Annotated[int, Path(ge=1, le=2**62)]):
+    b = db.get(book_id)
+    if not b:
+        raise ApiError(404, "not_found", "There's no book with that id.")
+    return library_book_out(b, _usernames())
+
+
+@private.get("/library", tags=["Library"], response_model=LibraryBooksOut,
+             summary="The books in the library, newest first")
+async def list_library(
+    me: Caller,
+    status: Annotated[str | None, Query(description="Comma-separated: wanted, downloading, available, failed.")] = None,
+    format: Annotated[Literal["audiobook", "ebook", "all"],
+                      Query(description="Which format to list: audiobook (the default, as before 0.7.0), ebook, "
+                                        "or all.")] = "all",
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+):
+    wanted_statuses = None
+    if status:
+        wanted_statuses = {s.strip() for s in status.split(",") if s.strip()}
+        unknown = wanted_statuses - set(STATUSES)
+        if unknown:
+            raise ApiError(422, "validation_error", f"Unknown status: {', '.join(sorted(unknown))}.",
+                           fields=[{"field": "status", "message": f"one or more of: {', '.join(STATUSES)}"}])
+    books = db.list_books()
+    books = [b for b in books
+             if (not wanted_statuses or public_status(b["status"]) in wanted_statuses)
+             and format in ("all", wanted.kind_of(b))]
+    books.sort(key=lambda b: b["updated_at"], reverse=True)
+    names = _usernames()
+    return {"items": [library_book_out(b, names) for b in books[offset:offset + limit]],
+            "total": len(books), "limit": limit, "offset": offset}
+
+
 v1.include_router(public)
 v1.include_router(private)
 
