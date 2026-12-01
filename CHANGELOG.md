@@ -13,6 +13,11 @@ All notable changes to Narratarr. The app shows this under **Settings → Update
 
 ## Unreleased
 
+- **Dashboard views for the API.** `GET /api/v1/library/summary` answers every count a Homarr or Home
+  Assistant sensor wants in one call, including books per category; `GET /api/v1/library/downloads` and
+  `GET /api/v1/library/missing` are the two filtered lists those sensors tend to ask for. All of them
+  take the install API key, so a dashboard needs no login.
+
 - **An API key, for tools that only want to read the library.** Signing in and refreshing a token is the
   wrong amount of machinery for a dashboard or a cron script, so an install can have one static key,
   sent as `X-API-Key`, the way Sonarr and Radarr do it. It is off until an admin creates one, and an admin
