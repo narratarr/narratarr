@@ -1477,8 +1477,10 @@ function openMissing(books = null) {
   document.addEventListener("keydown", onKey, true);
 
   const results = $("#mis-results", scrim);
+  let current = books || [];  // the list as it stands, so Remove's dialog can't take it away
 
   function render(books) {
+    current = books;
     if (!books.length) {
       results.innerHTML = `<div class="imp-empty">${I.check}<p>Everything in your library is where Narratarr left it — nothing's missing.</p></div>`;
       return;
@@ -1534,22 +1536,25 @@ function openMissing(books = null) {
     spinBtn(btn, true);
     try {
       if (act === "remove") {
+        close();  // the remove confirm reuses this scrim; the list reopens with what's left
         const ok = await bookAction(id, "remove");
-        if (!ok) { spinBtn(btn, false); return; }
-      } else {
-        await api(`/api/library/${id}/${act}`, { method: "POST" });
-        toast(act === "mark-wanted" ? "Back on your Wanted list — Narratarr will look for it again."
-          : "Marked missing. It's still listed under Missing in your library.", { kind: "ok" });
-        await refreshLibrary();
+        openMissing(ok ? current.filter((b) => b.id !== id) : current);
+        return;
       }
+      await api(`/api/library/${id}/${act}`, { method: "POST" });
+      toast(act === "mark-wanted" ? "Back on your Wanted list — Narratarr will look for it again."
+        : "Marked missing. It's still listed under Missing in your library.", { kind: "ok" });
+      await refreshLibrary();
       const row = scrim.querySelector(`[data-missing="${id}"]`);
       if (row) row.remove();
+      current = current.filter((b) => b.id !== id);
       const head = $(".imp-head b", results);
       const left = results.querySelectorAll("[data-missing]").length;
       if (head) head.textContent = left ? `${left} book${left === 1 ? "" : "s"} missing` : "";
       if (!left) render([]);
     } catch (err) {
       toast(err.message, { kind: "err" });
+      if (act === "remove") return openMissing(current);
       spinBtn(btn, false);
     }
   };
