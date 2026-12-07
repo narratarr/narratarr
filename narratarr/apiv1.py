@@ -129,18 +129,7 @@ def _ip(request: Request) -> str:
 
 
 async def caller(request: Request) -> dict:
-    """The signed-in person: from an API key, an access token, or a web session (handy for trying the API out)."""
-    apikey = request.headers.get("x-api-key")
-    if apikey:
-        expected = config.load().api_key
-        # An empty stored key must never match an empty header, and the comparison is constant-time
-        # because this string is the whole of the authorisation.
-        if expected and hmac.compare_digest(apikey, expected):
-            # The key belongs to the install, not to a person. Id 0 is not a real user: anything that
-            # writes a "who asked for this" column records 0, which reads as "the API".
-            user = {"id": 0, "username": "api", "role": "admin"}
-            request.state.user, request.state.grant = user, None
-            return user
+    """The signed-in person: an access token, or a web session (handy for trying the API out)."""
     header = request.headers.get("authorization")
     if header is not None:
         scheme, _, credential = header.strip().partition(" ")
@@ -160,6 +149,24 @@ async def caller(request: Request) -> dict:
 
 
 Caller = Annotated[dict, Depends(caller)]
+
+
+async def library_reader(request: Request) -> dict:
+    """Whoever is reading the library: the install's API key, or a signed-in person.
+
+    The key is deliberately read-only, so it is accepted here and nowhere else. A key holder gets a
+    listener-shaped principal, cannot reach any route that needs an admin, and cannot read the key back.
+    """
+    key = request.headers.get("x-api-key")
+    if key and config.api_key_matches(key):
+        user = {"id": 0, "username": "api", "role": "listener"}
+        request.state.user, request.state.grant = user, None
+        return user
+    # A key that doesn't match is a miss, not a refusal: a stale key next to a working token still works.
+    return await caller(request)
+
+
+LibraryReader = Annotated[dict, Depends(library_reader)]
 
 
 # ---- what the API returns --------------------------------------------------------------------
@@ -416,6 +423,9 @@ v1 = FastAPI(
 )
 public = APIRouter(responses=ERRORS)
 private = APIRouter(dependencies=[Depends(caller)], responses=ERRORS)  # everything here needs a signed-in person
+# Library reads, and only those, also accept the install's API key (read-only). Separate router because
+# a dependency attached to a router cannot be relaxed by one attached to a route.
+library = APIRouter(dependencies=[Depends(library_reader)], responses=ERRORS)
 
 
 @v1.middleware("http")
@@ -660,7 +670,13 @@ class LibraryBookOut(_Out):
 
 
 class ApiKeyOut(_Out):
-    api_key: str = Field(description="The key for this install. Send it as X-API-Key.")
+    api_key: str = Field(description="The new key for this install. Send it as X-API-Key. Shown once: "
+                                    "only a hash is stored, so this response is the only copy.")
+
+
+class ApiKeyStatusOut(_Out):
+    configured: bool = Field(description="Whether this install has an API key. The key itself cannot be "
+                                         "read back; regenerate it to get a new one.")
 
 class LibraryStatsOut(_Out):
     total: int = Field(description="Every book Narratarr knows about.")
@@ -736,16 +752,16 @@ class LibraryBooksOut(_Out):
     offset: int
 
 
-@private.get("/library/stats", tags=["Library"], response_model=LibraryStatsOut,
+@library.get("/library/stats", tags=["Library"], response_model=LibraryStatsOut,
              summary="Counts of every book by state, and by category")
-async def library_stats(me: Caller):
+async def library_stats(me: LibraryReader):
     s = db.stats()
     return {**s, "by_category": _breakdowns(db.list_books())["by_category"]}
 
 
-@private.get("/library/summary", tags=["Library"], response_model=LibrarySummaryOut,
+@library.get("/library/summary", tags=["Library"], response_model=LibrarySummaryOut,
              summary="Everything a dashboard shows about the library, in one request")
-async def library_summary(me: Caller):
+async def library_summary(me: LibraryReader):
     """One call for Homarr or Home Assistant: the six counts, plus per-category, per-format and
     per-status breakdowns. A dashboard sensor that shows several numbers shouldn't need several URLs."""
     return {**db.stats(), **_breakdowns(db.list_books())}
@@ -758,35 +774,35 @@ def _only(books: list[dict], statuses: set[str]) -> dict:
             "limit": len(picked), "offset": 0}
 
 
-@private.get("/library/downloads", tags=["Library"], response_model=LibraryBooksOut,
+@library.get("/library/downloads", tags=["Library"], response_model=LibraryBooksOut,
              summary="Books downloading right now, with progress and speed")
-async def library_downloads(me: Caller):
+async def library_downloads(me: LibraryReader):
     return _only(db.list_books(), {"downloading"})
 
 
-@private.get("/library/missing", tags=["Library"], response_model=LibraryBooksOut,
+@library.get("/library/missing", tags=["Library"], response_model=LibraryBooksOut,
              summary="Books Narratarr is still looking for")
-async def library_missing(me: Caller):
+async def library_missing(me: LibraryReader):
     return _only(db.list_books(), {"wanted"})
 
 
-@private.get("/library/{book_id}", tags=["Library"], response_model=LibraryBookOut,
+@library.get("/library/{book_id}", tags=["Library"], response_model=LibraryBookOut,
              summary="One book in the library")
-async def get_library_book(me: Caller, book_id: Annotated[int, Path(ge=1, le=2**62)]):
+async def get_library_book(me: LibraryReader, book_id: Annotated[int, Path(ge=1, le=2**62)]):
     b = db.get(book_id)
     if not b:
         raise ApiError(404, "not_found", "There's no book with that id.")
     return library_book_out(b, _usernames())
 
 
-@private.get("/library", tags=["Library"], response_model=LibraryBooksOut,
+@library.get("/library", tags=["Library"], response_model=LibraryBooksOut,
              summary="The books in the library, newest first")
 async def list_library(
-    me: Caller,
+    me: LibraryReader,
     status: Annotated[str | None, Query(description="Comma-separated: wanted, downloading, available, failed.")] = None,
     format: Annotated[Literal["audiobook", "ebook", "all"],
-                      Query(description="Which format to list: audiobook (the default, as before 0.7.0), ebook, "
-                                        "or all.")] = "all",
+                      Query(description="Which format to list: audiobook, ebook, or all "
+                                        "(the default: every format the server knows about).")] = "all",
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
 ):
@@ -808,16 +824,18 @@ async def list_library(
 
 
 v1.include_router(public)
+v1.include_router(library)
 # ---- the install's API key (for tools that can't sign in) -------------------------------------
 
 
-@private.get("/settings/api-key", tags=["Settings"], response_model=ApiKeyOut,
-             summary="The API key for this install")
+@private.get("/settings/api-key", tags=["Settings"], response_model=ApiKeyStatusOut,
+             summary="Whether this install has an API key")
 async def read_api_key(me: Caller):
-    """Admin only: this key is as good as an admin's password, so a signed-in listener can't read it."""
+    """Admin only. Only a hash of the key is stored, so there is nothing to read back: create one with
+    the regenerate endpoint and keep the value it returns."""
     if me["role"] != "admin":
-        raise ApiError(403, "forbidden", "Only an admin can read the API key.")
-    return {"api_key": config.load().api_key}
+        raise ApiError(403, "forbidden", "Only an admin can see the API key's status.")
+    return {"configured": config.api_key_set()}
 
 
 @private.post("/settings/api-key/regenerate", tags=["Settings"], response_model=ApiKeyOut,

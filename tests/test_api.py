@@ -2,7 +2,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from narratarr import api, db
+import json
+
+from narratarr import api, config, db
 from narratarr.sources.audiobookbay import AudiobookBay
 
 BASE = "https://audiobookbay.lu"
@@ -68,3 +70,13 @@ def test_remove_book(client):
     book = client.post("/api/library", json={"url": BOOK_URL, "download": False}).json()
     assert client.delete(f"/api/library/{book['id']}").json() == {"ok": True, "kept": ""}
     assert client.get("/api/library").json() == []
+
+
+def test_the_settings_form_cannot_set_the_install_key(client):
+    """PUT /api/settings must not be a way to write the install key."""
+    key = config.regenerate_api_key()
+    before = json.loads(config.SETTINGS_FILE.read_text())["api_key_hash"]
+    assert client.put("/api/settings", json={"api_key_hash": "f" * 64}).status_code == 200
+    assert json.loads(config.SETTINGS_FILE.read_text())["api_key_hash"] == before
+    assert config.api_key_matches(key), "the real key still works"
+    assert config.api_key_matches("f" * 32) is False

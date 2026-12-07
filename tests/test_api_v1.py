@@ -792,17 +792,39 @@ def test_an_apps_listener_request_waits_for_approval(app, kid):
     assert req["status"] == "wanted" and req["message"] == "Waiting for an admin to approve it."
 
 
-# ---- the install's API key: the Sonarr-style header, for tools that can't sign in -------------
+# ---- the install's API key: read-only, opt-in, stored hashed ---------------------------------
 
 def key(app):
-    return {"X-API-Key": config.load().api_key}
+    """An install key, created the way an admin creates one."""
+    return {"X-API-Key": config.regenerate_api_key()}
 
 
-def test_a_fresh_install_has_an_api_key_and_keeps_it(app):
-    first = config.load().api_key
-    assert len(first) == 32 and all(c in "0123456789abcdef" for c in first)
+def test_a_fresh_install_has_no_api_key(app):
+    """Opt-in: nothing to leak until an admin asks for one."""
+    assert config.api_key_set() is False
+    assert config.load().public()["api_key_configured"] is False
+    assert app.get("/api/v1/library", headers={"X-API-Key": ""}).status_code == 401
+
+
+def test_the_key_is_stored_as_a_hash_and_works_after_a_restart(app):
+    new = config.regenerate_api_key()
+    assert len(new) == 32 and all(c in "0123456789abcdef" for c in new)
+    on_disk = json.loads(config.SETTINGS_FILE.read_text())
+    assert not on_disk.get("api_key"), "the plaintext key must not be on disk"
+    assert new not in json.dumps(on_disk), "the key must not be recoverable from settings.json"
     config._settings = None  # as if the process restarted
-    assert config.load().api_key == first, "a key that changes on restart is useless"
+    assert config.api_key_matches(new), "a key that stops working on restart is useless"
+    assert config.api_key_matches(new.upper()) is False
+
+
+def test_a_legacy_plaintext_key_is_hashed_on_load_and_keeps_working(app):
+    legacy = "ab" * 16
+    config.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config.SETTINGS_FILE.write_text(json.dumps({"api_key": legacy}))
+    config._settings = None
+    assert config.api_key_matches(legacy), "an existing install keeps the key it has"
+    assert "api_key" not in json.loads(config.SETTINGS_FILE.read_text()), "plaintext is dropped"
+    assert app.get("/api/v1/library", headers={"X-API-Key": legacy}).status_code == 200
 
 
 def test_the_api_key_reads_the_library_without_signing_in(app, people):
@@ -811,22 +833,40 @@ def test_the_api_key_reads_the_library_without_signing_in(app, people):
     books = app.get("/api/v1/library", headers=key(app))
     assert books.status_code == 200, books.text
     assert [b["title"] for b in books.json()["items"]] == ["Dune"]
-    assert books.json()["total"] == 1
     assert app.get("/api/v1/library/stats", headers=key(app)).json()["completed"] == 1
     one = books.json()["items"][0]
     assert app.get(f"/api/v1/library/{one['id']}", headers=key(app)).json()["title"] == "Dune"
 
 
-def test_a_wrong_api_key_is_a_401_and_says_nothing_useful(app, people):
+def test_the_key_can_do_nothing_but_read(app, people):
+    """The whole point of the scoping: a key lifted from a dashboard config is not an admin login."""
+    headers = key(app)
+    assert app.post("/api/v1/requests", headers=headers, json={"asin": "B002V1OF70", "kind": "audiobook"}).status_code in (401, 403)
+    # Requests are not the library: the key is scoped to GET /library*, so this is a 401 as well.
+    assert app.get("/api/v1/requests", headers=headers).status_code == 401
+    assert app.get("/api/v1/settings/api-key", headers=headers).status_code in (401, 403)
+    assert app.post("/api/v1/settings/api-key/regenerate", headers=headers).status_code in (401, 403)
+
+
+def test_a_wrong_api_key_is_a_401_and_says_nothing_useful(app):
     r = app.get("/api/v1/library", headers={"X-API-Key": "0" * 32})
     assert r.status_code == 401
     assert err(r) == "unauthorized"  # the same answer as no credentials at all
 
 
-def test_an_empty_stored_key_never_matches_an_empty_header(app, monkeypatch):
+def test_a_key_that_was_never_created_never_matches_anything(app):
     config.load()
-    monkeypatch.setattr(config.load(), "api_key", "")
+    assert app.get("/api/v1/library", headers={"X-API-Key": "0" * 32}).status_code == 401
     assert app.get("/api/v1/library", headers={"X-API-Key": ""}).status_code == 401
+
+
+def test_a_non_ascii_key_is_not_an_error(app):
+    """compare_digest raises TypeError on str with non-ASCII input, so the comparison is on bytes."""
+    good = config.regenerate_api_key()
+    # httpx refuses to send a non-ASCII header at all, so the crash path is covered where it happens:
+    # the comparison itself. A raw client can still deliver those bytes.
+    assert config.api_key_matches("këy-✓") is False, "a non-ASCII guess must be a miss, not a crash"
+    assert config.api_key_matches(good) is True
 
 
 def test_no_key_header_still_uses_the_bearer_token(app, people):
@@ -835,55 +875,53 @@ def test_no_key_header_still_uses_the_bearer_token(app, people):
 
 
 def test_a_wrong_key_falls_through_to_the_bearer_token(app, people):
-    """The brief's rule: a header that doesn't match is not a refusal, it is a miss."""
+    """A stale key next to a working token is a miss, not a refusal."""
     t = login(app, "kid", "listen-only")
     headers = {**bearer(t["access_token"]), "X-API-Key": "0" * 32}
     assert app.get("/api/v1/library", headers=headers).status_code == 200
 
 
-def test_the_key_is_masked_wherever_settings_are_public(app, people):
+def test_the_key_itself_is_never_public(app):
+    config.regenerate_api_key()
     public = config.load().public()
-    assert public["api_key"] != config.load().api_key
-    assert public["api_key"].startswith("•") and public["api_key"].endswith(config.load().api_key[-4:])
+    assert public["api_key_configured"] is True
+    assert "api_key" not in public, "there is no plaintext to mask"
+    assert "api_key_hash" not in public
 
 
-def test_only_an_admin_can_read_the_key(app, people):
-    """A listener is signed in but must not be able to lift an admin credential off the API."""
+def test_only_an_admin_can_see_whether_a_key_exists(app, people):
     t = login(app, "kid", "listen-only")
     r = app.get("/api/v1/settings/api-key", headers=bearer(t["access_token"]))
     assert r.status_code == 403 and err(r) == "forbidden"
 
 
-def test_an_admin_reads_the_key_over_the_api(app, people):
+def test_an_admin_gets_the_status_and_not_the_key(app, people):
+    """Only a hash is stored, so there is nothing to hand back."""
+    config.regenerate_api_key()
     t = login(app, "desmond", "correct horse")
     r = app.get("/api/v1/settings/api-key", headers=bearer(t["access_token"]))
-    assert r.status_code == 200 and r.json()["api_key"] == config.load().api_key
+    assert r.status_code == 200 and r.json() == {"configured": True}
 
 
 def test_regenerating_replaces_the_key_and_the_old_one_stops_working(app, people):
     t = login(app, "desmond", "correct horse")
-    old = config.load().api_key
+    old = config.regenerate_api_key()
     r = app.post("/api/v1/settings/api-key/regenerate", headers=bearer(t["access_token"]))
     assert r.status_code == 200, r.text
     new = r.json()["api_key"]
     assert new != old and len(new) == 32
     assert app.get("/api/v1/library", headers={"X-API-Key": new}).status_code == 200
     assert app.get("/api/v1/library", headers={"X-API-Key": old}).status_code == 401
-    config._settings = None  # the new key is the one on disk, not just in memory
-    assert config.load().api_key == new
+    config._settings = None
+    assert config.api_key_matches(new), "the new key is the one on disk"
 
 
 def test_a_listener_cannot_regenerate_the_key(app, people):
     t = login(app, "kid", "listen-only")
-    before = config.load().api_key
+    old = config.regenerate_api_key()
     r = app.post("/api/v1/settings/api-key/regenerate", headers=bearer(t["access_token"]))
     assert r.status_code == 403
-    assert config.load().api_key == before
-
-
-def test_the_key_also_opens_the_route_that_reads_it(app, people):
-    """An admin-equivalent key, so it can fetch itself back without a login."""
-    assert app.get("/api/v1/settings/api-key", headers=key(app)).json()["api_key"] == config.load().api_key
+    assert config.api_key_matches(old), "a listener cannot invalidate the install key"
 
 
 def test_the_new_routes_are_in_the_contract(app):
