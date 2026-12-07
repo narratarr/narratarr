@@ -32,7 +32,7 @@ from pathlib import Path
 
 import httpx
 
-from . import audible, audiobookshelf, cachecheck, config, hardcover, db, downloaders, ebooks, importer, layout, media, notify, routing, wanted
+from . import audible, audiobookshelf, cachecheck, config, hardcover, db, downloaders, ebooks, importer, layout, media, notify, routing, safefetch, wanted
 from .downloaders import ClientError, bad_release, is_bad_release
 from .alldebrid import AllDebridError
 from .premiumize import PremiumizeError
@@ -95,17 +95,6 @@ def free_name(target: Path) -> Path:
     return target
 
 
-async def read_up_to(resp: httpx.Response, limit: int) -> bytes | None:
-    """The response body, or None if it's bigger than we're willing to hold in memory."""
-    chunks, size = [], 0
-    async for chunk in resp.aiter_bytes(1 << 16):
-        size += len(chunk)
-        if size > limit:
-            return None
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
 def tmp_dir(book: dict, settings: config.Settings) -> Path:
     # Keyed by id *and* origin, so a leftover from a reset database can't be mistaken for this book's.
     tag = hashlib.sha1(book["source_url"].encode()).hexdigest()[:8]
@@ -141,6 +130,33 @@ def _companion_folder(book: dict, books: list[dict], root: Path) -> Path | None:
         if p == folder or folder in p.parents or p in folder.parents:
             return None
     return folder
+
+
+def staging_for(dest: Path) -> Path:
+    """Where a new book folder is put together before it appears (see Worker._organize)."""
+    return dest.with_name(f".{dest.name}.narratarr-part")
+
+
+def unstage(book: dict) -> None:
+    """Bring a half-filed book's hidden folder into view, where it would have been before staging existed.
+
+    Run when a book is removed mid-filing, so the usual rules about which files to keep apply to them."""
+    if not book.get("path"):
+        return
+    dest = Path(book["path"])
+    staged = staging_for(dest)
+    if not staged.is_dir():
+        return
+    try:
+        staged.rename(dest)
+        return
+    except OSError:
+        pass
+    dest.mkdir(parents=True, exist_ok=True)
+    for item in sorted(staged.iterdir()):
+        target = dest / item.name
+        shutil.move(str(item), str(free_name(target) if target.exists() else target))
+    shutil.rmtree(staged, ignore_errors=True)
 
 
 def unique_destination(book: dict, settings: config.Settings) -> Path:
@@ -223,6 +239,7 @@ class Worker:
         self.threads: dict[int, asyncio.Future] = {}  # file work in progress, which a cancel can't interrupt
         self.stops: dict[int, threading.Event] = {}
         self._transport = transport
+        self._abs_paths: dict[tuple, tuple] = {}  # (server, library, folder) -> how Audiobookshelf's paths map to ours
         self._loop_task: asyncio.Task | None = None
         self._auto_task: asyncio.Task | None = None
         self._wake = asyncio.Event()
@@ -490,7 +507,7 @@ class Worker:
         )
         if book["source"] != "local":
             notify.emit("completed", db.get(book["id"]))
-        await self._notify_audiobookshelf(settings, wanted.kind_of(book))
+        await self._notify_audiobookshelf(settings, wanted.kind_of(book), placed=dest)
 
     async def _fill_before_filing(self, book: dict, settings: config.Settings) -> dict:
         """With the setting on, a download's missing series, narrators and year come from Audible before
@@ -846,21 +863,44 @@ class Worker:
 
         dest = unique_destination(book, settings)
         replacing = bool(book.get("path")) and Path(book["path"]).resolve() == dest  # downloading again
-        dest.mkdir(parents=True, exist_ok=True)
         db.update(book["id"], path=str(dest))  # claim it, so a parallel download can't pick the same folder
-        for item in sorted(tmp.iterdir()):
-            target = dest / item.name
+        if dest.is_dir() and any(dest.iterdir()):
+            # Downloading again, or joining the book's other format: fill the folder that's already there.
+            await self._move_into(book, tmp, dest, replace=replacing)
+            shutil.rmtree(tmp, ignore_errors=True)
+            await self._extras(book, dest)
+            await asyncio.to_thread(importer.extract_cover, dest)
+            return dest
+
+        # A new folder is put together out of sight and then appears whole, in one rename. Audiobookshelf's
+        # folder watcher skips anything under a dot folder, so it never adds a book that's still arriving
+        # (which, racing Narratarr's own rescan, left a broken "missing" copy beside the real one). Files an
+        # interrupted run already moved in are kept (the rest are still in tmp), and give way to a fresh
+        # copy of the same file.
+        staged = staging_for(dest)
+        staged.mkdir(parents=True, exist_ok=True)
+        await self._move_into(book, tmp, staged, replace=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        await self._extras(book, staged)
+        await asyncio.to_thread(importer.extract_cover, staged)
+        try:
+            staged.rename(dest)
+        except OSError:  # something appeared at dest meanwhile: move in beside it, never over it
+            dest.mkdir(parents=True, exist_ok=True)
+            await self._move_into(book, staged, dest, replace=False)
+            shutil.rmtree(staged, ignore_errors=True)
+        return dest
+
+    async def _move_into(self, book: dict, src: Path, folder: Path, replace: bool) -> None:
+        """Everything in src into folder. A name that's taken is replaced, or kept with " (2)" added."""
+        for item in sorted(src.iterdir()):
+            target = folder / item.name
             if target.exists():
-                if replacing:
+                if replace:
                     shutil.rmtree(target) if target.is_dir() else target.unlink()
                 else:
                     target = free_name(target)
             await self._in_thread(book["id"], lambda a, b, _stop: shutil.move(a, b), str(item), str(target))
-        shutil.rmtree(tmp, ignore_errors=True)
-
-        await self._extras(book, dest)
-        await asyncio.to_thread(importer.extract_cover, dest)
-        return dest
 
     async def _organize_ebook(self, book: dict, tmp: Path, settings: config.Settings) -> Path:
         """Keep the best ebook file from the download, filed next to its audiobook if the library has one."""
@@ -897,20 +937,19 @@ class Worker:
         if book["narrators"]:
             (dest / "reader.txt").write_text(", ".join(book["narrators"]))
         if book["cover_url"].startswith(("http://", "https://")) and not any(dest.glob("cover.*")):
-            try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=20, transport=self._transport) as client:
-                    async with client.stream("GET", book["cover_url"]) as resp:
-                        kind = resp.headers.get("content-type", "").split(";")[0]
-                        if resp.is_success and kind.startswith("image/"):
-                            data = await read_up_to(resp, MAX_COVER_BYTES)
-                            if data:
-                                ext = {"image/png": "png", "image/webp": "webp"}.get(kind, "jpg")
-                                (dest / f"cover.{ext}").write_bytes(data)
-            except httpx.HTTPError:
-                pass
+            # An indexer post's cover address is the uploader's choice: only a public picture is fetched.
+            got = await safefetch.fetch_image(book["cover_url"], MAX_COVER_BYTES, self._transport)
+            if got:
+                data, kind = got
+                ext = {"image/png": "png", "image/webp": "webp"}.get(kind, "jpg")
+                (dest / f"cover.{ext}").write_bytes(data)
 
-    async def _notify_audiobookshelf(self, settings: config.Settings, kind: str = "audiobook") -> None:
-        """Rescan the library this kind of book goes to; kind "all" rescans every one (after Tidy)."""
+    async def _notify_audiobookshelf(self, settings: config.Settings, kind: str = "audiobook",
+                                     placed: Path | None = None) -> None:
+        """Let Audiobookshelf know about a new book (`placed`), or rescan every library (kind "all", after Tidy).
+
+        With its folder watcher on, the new book is handed to the watcher rather than rescanning the
+        whole library, which would race the watcher and add the book twice."""
         main, ebook = settings.audiobookshelf_library_id, settings.audiobookshelf_ebook_library_id or ""
         if kind == "all":
             libraries = list(dict.fromkeys(x for x in (main, ebook) if x))
@@ -921,7 +960,44 @@ class Worker:
             return
         try:
             async with audiobookshelf.Audiobookshelf(settings.audiobookshelf_url, settings.audiobookshelf_token) as server:
+                if placed is not None and kind != "all" and await self._announce(server, settings, libraries[0], placed):
+                    return
                 for library in libraries:
                     await server.scan(library)
         except audiobookshelf.AudiobookshelfError as e:
             log.warning("Audiobookshelf didn't rescan after this download: %s", e)
+
+    async def _announce(self, server: audiobookshelf.Audiobookshelf, settings: config.Settings,
+                        library_id: str, placed: Path) -> bool:
+        """Hand a new book to Audiobookshelf's folder watcher. False when it isn't watching, or the path it
+        would see the book at can't be worked out, so the caller rescans the library as before."""
+        try:
+            if not await server.watcher_on():
+                return False
+            library = next((x for x in await server.libraries() if x["id"] == library_id), None)
+            if not library or not library["watched"]:
+                return False
+            if placed.is_file():
+                files = [placed]
+            else:  # one audio file per folder is enough: the watcher scans the whole book folder it's in
+                firsts: dict[Path, Path] = {}
+                for f in await asyncio.to_thread(media.audio_files, placed):
+                    firsts.setdefault(f.parent, f)
+                files = list(firsts.values())[:20]
+            root = str(Path(settings.library_dir).expanduser().resolve())
+            key = (settings.audiobookshelf_url, library_id, root)
+            if key not in self._abs_paths:  # learned once, from a book both already have
+                books = [b for b in db.list_books() if b["status"] == "completed" and b["path"] and b["path"] != str(placed)]
+                learned = audiobookshelf.learn_mapping(books, await server.items(library_id))
+                if learned is None:
+                    return False  # nothing to go by yet: the caller rescans
+                self._abs_paths[key] = learned
+            paths = [audiobookshelf.their_path(str(f), root, library["folders"], self._abs_paths[key]) for f in files]
+            if not paths or not all(paths):
+                return False
+            for path in paths:
+                await server.announce(library_id, path)
+            return True
+        except audiobookshelf.AudiobookshelfError as e:
+            log.info("Couldn't hand the new book to Audiobookshelf's folder watcher (%s); rescanning instead", e)
+            return False

@@ -159,3 +159,68 @@ def test_zip_slip_is_rejected(tmp_path):
 def test_safe_name():
     assert safe_name('a<b>c:"d"/e\\f|g?h*') == "abcdefgh"
     assert safe_name("   ") == "Unknown"
+
+
+# ---- filing a new folder out of sight -------------------------------------------------------------
+
+
+async def test_a_new_book_folder_appears_whole(isolated_data, monkeypatch):
+    # Audiobookshelf's watcher adds a folder as soon as it sees it. Filled file by file in view, it was
+    # added half-arrived and again once whole, so the folder is put together hidden and renamed in.
+    fake = FakeRD({"Dune-01.mp3": b"one" * 100, "Dune-02.mp3": b"two" * 100})
+    book = make_book()
+    dest = isolated_data / "library" / "Frank Herbert" / "Dune"
+    staged = worker.staging_for(dest)
+    seen = []
+    real_move = worker.shutil.move
+
+    def move(a, b):
+        if Path(b).parent == staged:
+            seen.append(dest.exists())
+        return real_move(a, b)
+
+    monkeypatch.setattr(worker.shutil, "move", move)
+    await Worker(transport=httpx.MockTransport(fake)).process(book["id"])
+
+    assert db.get(book["id"])["status"] == "completed"
+    assert seen == [False, False]  # nothing in view while the audio was arriving
+    assert staged.name == ".Dune.narratarr-part" and not staged.exists()
+    assert sorted(p.name for p in dest.iterdir()) == ["Dune-01.mp3", "Dune-02.mp3", "cover.jpg", "desc.txt", "reader.txt"]
+
+
+async def test_leftovers_of_an_interrupted_filing_give_way(isolated_data):
+    dest = isolated_data / "library" / "Frank Herbert" / "Dune"
+    staged = worker.staging_for(dest)
+    staged.mkdir(parents=True)
+    (staged / "Dune.m4b").write_bytes(b"half")  # moved before the restart, then moved again from tmp
+    fake = FakeRD({"Dune.m4b": b"audio" * 1000})
+    book = make_book()
+    await Worker(transport=httpx.MockTransport(fake)).process(book["id"])
+    assert (dest / "Dune.m4b").read_bytes() == b"audio" * 1000
+    assert not staged.exists() and not (dest / "Dune (2).m4b").exists()
+
+
+async def test_a_book_already_in_its_folder_is_refilled_in_place(isolated_data):
+    dest = isolated_data / "library" / "Frank Herbert" / "Dune"
+    dest.mkdir(parents=True)
+    (dest / "Dune.m4b").write_bytes(b"old")
+    book = make_book(path=str(dest))
+    await Worker(transport=httpx.MockTransport(FakeRD({"Dune.m4b": b"new" * 100}))).process(book["id"])
+    assert (dest / "Dune.m4b").read_bytes() == b"new" * 100
+    assert not worker.staging_for(dest).exists()
+
+
+@pytest.mark.parametrize("dest_exists", [False, True])
+def test_unstage_brings_a_half_filed_book_into_view(isolated_data, dest_exists):
+    # Removing a book mid-filing: its files come into view, where the usual rules about keeping them apply.
+    dest = isolated_data / "library" / "Frank Herbert" / "Dune"
+    staged = worker.staging_for(dest)
+    staged.mkdir(parents=True)
+    (staged / "Dune.m4b").write_bytes(b"audio")
+    if dest_exists:
+        dest.mkdir(parents=True)
+        (dest / "Dune.m4b").write_bytes(b"someone else's")
+    worker.unstage({"path": str(dest)})
+    assert not staged.exists()
+    names = sorted(p.name for p in dest.iterdir())
+    assert names == (["Dune (2).m4b", "Dune.m4b"] if dest_exists else ["Dune.m4b"])

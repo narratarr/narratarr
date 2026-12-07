@@ -29,6 +29,16 @@ def test_score_prefers_exact_title():
     assert search.score("dnue frank herbert", exact) > search.score("dnue frank herbert", far)
 
 
+def test_the_author_in_a_query_counts():
+    # "Cuckoo's Egg" sits whole inside the query, but it's by someone else.
+    stoll = Listing(url="a", title="The Cuckoo's Egg: Tracking a Spy Through the Maze of Computer Espionage",
+                    author="Clifford Stoll")
+    cherryh = Listing(url="b", title="Cuckoo's Egg", author="C. J. Cherryh")
+    q = "Cuckoo's Egg Clifford Stoll"
+    assert search.score(q, stoll) > search.score(q, cherryh) + 20
+    assert search.score("cukoo egg", cherryh) >= 85  # a short query with a typo still finds a title
+
+
 async def test_suggestions_clean_dedupe_and_skip_summaries():
     search._cache.clear()
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=ITUNES_RESULTS)))

@@ -2,6 +2,16 @@
 
 All notable changes to Narratarr. The app shows this under **Settings → Updates**.
 
+## 0.9.10 — 2026-12-07
+
+- **No more doubled books in Audiobookshelf.** A new download could show up in Audiobookshelf twice, once as a broken "missing" copy. Audiobookshelf's folder watcher spotted the book while its files were still arriving, and Narratarr's library rescan raced it over the same folder. Now a new book's folder is put together out of sight and appears whole in one step. When Audiobookshelf's watcher is on, Narratarr hands it the new book instead of rescanning the whole library. It only does that when it can tell where Audiobookshelf sees the book, from one they both already have. Otherwise it rescans as before. Reported on the Discord by aarsenca and The_Crimson_Chin.
+- **Book 2 isn't book 1.** Picking a release ignored the number in a series, so "Dungeon Crawler Carl Book 2" could score 100% for book 1 and get grabbed. Now a different place in the series, or a missing number from the title ("Bookname 1" against "Bookname 2"), keeps a release below the automatic-pick line. When the book's place isn't known, anything past book 1 is left for you to pick. Reported on the Discord by The_Crimson_Chin.
+- **The author in a search counts.** Searching "Cuckoo's Egg Clifford Stoll" ranked C. J. Cherryh's *Cuckoo's Egg* level with Stoll's book, because the title alone fit inside the search. Words beyond the title now have to match the author. Reported on the Discord by Fizzy.
+- **Covers only come from the internet.** A cover's address comes from wherever the book was found, and on AudiobookBay that's whoever posted it. Narratarr fetched it without checking, so a crafted address could make it send requests to your router, NAS or other machines on your network. Covers are now fetched only from public internet addresses, every redirect is checked too, and only real pictures are kept. This covers downloads and Tidy.
+- **See which download a book is.** Each download on Activity shows the release name under the author, so you can tell which upload was picked. Suggested on the Discord by The_Crimson_Chin.
+- **Bitrate, chapters and files in a book's details.** A finished audiobook's details show its bitrate (averaged over the files, when there are several), its chapters with their start times, and its audio files. When a book has no chapter markers, each file counts as a chapter, and the details say so. Contributed by MagicLegend.
+- **Discover says why M4B comes first elsewhere.** Next to the Format control on indexer results, a short note says automatic picking and Other releases prefer M4B. Discover itself keeps the indexer's order. Contributed by curator8888.
+
 ## 0.9.9 — 2026-12-07
 
 - **Chapters play again in books split into parts.** Since 0.9.8, picking a chapter that starts a new file (common in books made of many MP3s) went to the right place but stayed paused. It plays now.

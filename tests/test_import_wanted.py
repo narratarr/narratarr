@@ -137,6 +137,41 @@ def test_match_scores():
     assert wanted.match(book, {"title": "The Final Empire", "author": "Brandon Sanderson"}) == 100
 
 
+def test_another_book_in_the_series_is_not_a_match():
+    # Book 1 asked for, book 2 grabbed: the number has to count.
+    first = {"title": "Dungeon Crawler Carl", "author": "Matt Dinniman"}
+    assert wanted.match(first, {"release": "Matt Dinniman - Dungeon Crawler Carl [M4B]"}) == 100
+    assert wanted.match(first, {"release": "Matt Dinniman - Dungeon Crawler Carl 01 [M4B]"}) == 100
+    assert wanted.match(first, {"release": "Matt Dinniman - Dungeon Crawler Carl 128 kbps"}) == 100  # not a place
+    for other in ("Matt Dinniman - Dungeon Crawler Carl Book 2 - Carl's Doomsday Scenario [M4B]",
+                  "Dungeon Crawler Carl 3 - The Dungeon Anarchist's Cookbook - Matt Dinniman"):
+        assert wanted.match(first, {"release": other}) < wanted.AUTO_MATCH
+
+    second = {"title": "Carl's Doomsday Scenario", "author": "Matt Dinniman",
+              "series": [{"title": "Dungeon Crawler Carl", "sequence": "2"}]}
+    assert wanted.match(second, {"release": "Matt Dinniman - Dungeon Crawler Carl Book 2 - Carl's Doomsday Scenario"}) == 100
+    assert wanted.match(second, {"release": "Carl's Doomsday Scenario (Dungeon Crawler Carl #3) - Matt Dinniman"}) < 85
+    assert wanted.match(second, {"title": "Carl's Doomsday Scenario", "author": "Matt Dinniman",
+                                 "series": [{"title": "Dungeon Crawler Carl", "sequence": "02"}]}) == 100
+
+
+def test_numbers_in_the_title_have_to_agree():
+    book = {"title": "Bookname 1", "author": "Some Author"}
+    assert wanted.match(book, {"release": "Some Author - Bookname 1 [M4B]"}) == 100
+    for other in ("Some Author - Bookname 2", "Some Author - Bookname 12", "Some Author - Bookname, Book 2"):
+        assert wanted.match(book, {"release": other}) < wanted.AUTO_MATCH
+    assert wanted.match(book, {"title": "Bookname 2", "author": "Some Author"}) < wanted.AUTO_MATCH
+    assert wanted.match({"title": "Fahrenheit 451", "author": "Ray Bradbury"},
+                        {"release": "Ray Bradbury - Fahrenheit 451 (2005) [M4B]"}) == 100
+
+
+def test_a_collection_is_not_the_first_book():
+    book = {"title": "The Way of Kings", "author": "Brandon Sanderson",
+            "series": [{"title": "The Stormlight Archive", "sequence": "1"}]}
+    assert wanted.match(book, {"release": "Brandon Sanderson - The Way of Kings (Stormlight Archive, Book 1) [M4B]"}) == 100
+    assert wanted.match(book, {"release": "Brandon Sanderson - Stormlight Archive Books 1-4"}) < 60
+
+
 def fake_prowlarr(releases):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "prowlarr":

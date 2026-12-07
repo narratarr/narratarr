@@ -188,7 +188,7 @@ function phasesFor(b) {
   if (isDirect(b.source)) return PHASES.filter(([s]) => s !== "caching");
   const client = b.protocol === "usenet" ? b.download_client || st.usenet_client
     : b.download_client || (DEBRID.includes(st.torrent_client) ? "" : st.torrent_client);
-  if (client && !DEBRID.includes(client)) return [["resolving", "Resolve"], ["downloading", CLIENTS[client]], ["organizing", "Organize"]];
+  if (client && !DEBRID.includes(client)) return [["resolving", "Resolve"], ["downloading", CLIENTS[client] || "Download"], ["organizing", "Organize"]];
   return PHASES.map(([s, label]) => [s, s === "caching" ? cloudName() : label]);
 }
 
@@ -2030,6 +2030,7 @@ function Activity(root) {
             </div>
             <button class="btn sm" data-act="stop">${I.stop} Stop</button>
           </div>
+          ${b.release && b.release !== b.title ? `<div class="job-release" title="${esc(b.release)}">${esc(b.release)}</div>` : ""}
           ${stepsHTML(b)}
           <div class="progress ${["caching", "downloading"].includes(b.status) ? "" : "indeterminate"}"><i style="width:${b.progress || 0}%"></i></div>
           <div class="detail">${jobDetail(b)}</div>

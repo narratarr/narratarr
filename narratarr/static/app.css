@@ -353,6 +353,7 @@ img { display: block; }
 .job .cover { width: 92px; height: 92px; border-radius: 12px; cursor: pointer; }
 .job h3 { margin: 0; font: 500 19px/1.25 var(--serif); }
 .job .by { color: var(--text-2); font-size: 13.5px; margin-top: 2px; }
+.job .job-release { color: var(--text-3); font: 12px/1.4 var(--mono); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .job .detail { color: var(--text-3); font-size: 13px; margin-top: 12px; display: flex; gap: 14px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .job .detail .err { color: var(--err); }
 .job .actions { display: flex; gap: 8px; }

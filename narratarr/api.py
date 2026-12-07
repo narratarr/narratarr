@@ -37,7 +37,7 @@ from .premiumize import Premiumize, PremiumizeError
 from .torbox import TorBox, TorBoxError
 from .realdebrid import RealDebrid, RealDebridError
 from .sources import CATALOGS, ORDER, Prowlarr, ProwlarrError, Torznab, TorznabError, all_sources, ebook_indexers, get_source, source_for_url
-from .worker import Worker, has_files, readable_error, safe_name, tmp_dir
+from .worker import Worker, has_files, readable_error, safe_name, tmp_dir, unstage
 
 log = logging.getLogger("narratarr.api")
 
@@ -686,6 +686,7 @@ async def remove(book_id: int, delete_files: bool = False):
     book = _get_or_404(book_id)
     await _worker().cancel_and_wait(book_id)
     await _drop_from_client(book)
+    await asyncio.to_thread(unstage, db.get(book_id) or book)  # stopped mid-filing: back into view first
     settings = config.load()
     if delete_files and book["path"]:
         await asyncio.to_thread(_delete_files, book, settings)

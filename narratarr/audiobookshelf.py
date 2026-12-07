@@ -373,12 +373,29 @@ class Audiobookshelf:
         found = data.get("libraries", data) if isinstance(data, dict) else data
         return [
             {"id": lib.get("id"), "name": lib.get("name") or "Library",
-             "folders": [f.get("fullPath") for f in lib.get("folders") or [] if f.get("fullPath")]}
+             "folders": [f.get("fullPath") for f in lib.get("folders") or [] if f.get("fullPath")],
+             "watched": not (lib.get("settings") or {}).get("disableWatcher")}
             for lib in found or [] if isinstance(lib, dict) and lib.get("mediaType", "book") == "book"
         ]
 
     async def scan(self, library_id: str) -> None:
         await self._call("POST", f"/api/libraries/{library_id}/scan")
+
+    async def watcher_on(self) -> bool:
+        """Whether the server's folder watcher runs at all (Settings → Scanner in Audiobookshelf)."""
+        try:
+            settings = (await self._call("POST", "/api/authorize")).json().get("serverSettings") or {}
+        except (ValueError, AttributeError):
+            raise AudiobookshelfError("That address answered, but not like Audiobookshelf does.")
+        return not settings.get("scannerDisableWatcher")
+
+    async def announce(self, library_id: str, path: str) -> None:
+        """Tell the folder watcher a file arrived, as if it had seen it itself.
+
+        It goes into the same queue as the watcher's own findings, which Audiobookshelf works through one
+        batch at a time, so it can't race them the way a whole-library scan does (that race is what left
+        a "missing" copy of a new book beside the real one)."""
+        await self._call("POST", "/api/watcher/update", json={"libraryId": library_id, "path": path, "type": "add"})
 
     async def items(self, library_id: str) -> list[dict]:
         """Every book in a library, with where Audiobookshelf found it."""
@@ -488,6 +505,61 @@ def compare(books: list[dict], library_dir: str, items: list[dict]) -> dict:
         if not seen_at and len(hit) > len(rel):
             seen_at = "/" + "/".join(hit[:-len(rel)]) if not hit[0].endswith(":") else "\\".join(hit[:-len(rel)])
     return {"books": len(folders), "seen": seen, "missing": missing[:5], "seen_at": seen_at}
+
+
+def learn_mapping(books: list[dict], items: list[dict]) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """(Narratarr's prefix, Audiobookshelf's prefix) for the same folder, from a book both of them have.
+
+    Found by the longest shared ending of the two paths ("Author/Title" at least), so it holds whatever
+    the Docker mounts are. None until Audiobookshelf has one of Narratarr's books."""
+    there: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
+    for item in items:
+        if not item["missing"] and item["path"].startswith("/"):
+            full = _parts(item["path"])
+            if len(full) >= 2:
+                there.setdefault(full[-2:], []).append(full)
+    for book in books:
+        mine = _parts(book.get("path") or "")
+        for candidate in (mine, mine[:-1]):  # an ebook's path is its file; its item may be the folder
+            for full in there.get(candidate[-2:], []) if len(candidate) >= 2 else []:
+                k = 0
+                while k < min(len(candidate), len(full)) and candidate[-1 - k] == full[-1 - k]:
+                    k += 1
+                return candidate[:len(candidate) - k], full[:len(full) - k]
+    return None
+
+
+def their_path(local: str, library_dir: str, folders: list[str],
+               learned: tuple[tuple[str, ...], tuple[str, ...]] | None = None) -> str:
+    """Where Audiobookshelf sees a file of Narratarr's, or "" when that can't be worked out for sure.
+
+    The two often see the library at different paths (Docker mounts). In order: the mapping learned
+    from a book they both have, the very same path, or an Audiobookshelf folder named like the first
+    folder below the library (filing apart with {kind}) or like the library folder itself. Whatever
+    the answer, it has to be inside one of the folders the library watches."""
+    mine, root = _parts(local), _parts(library_dir)
+    if mine[:len(root)] != root or len(mine) <= len(root):
+        return ""
+    rel = mine[len(root):]
+    usable = [f for f in folders if f.startswith("/")]  # a Windows server's paths can't be built this way
+
+    def inside(path: tuple[str, ...]) -> str:
+        ok = any(path[:len(_parts(f))] == _parts(f) and len(path) > len(_parts(f)) for f in usable)
+        return "/" + "/".join(path) if ok else ""
+
+    found = ""
+    if learned is not None and mine[:len(learned[0])] == learned[0]:
+        found = inside(learned[1] + mine[len(learned[0]):])
+    found = found or inside(mine)
+    for f in usable if not found else []:
+        theirs = _parts(f)
+        if theirs and len(rel) > 1 and theirs[-1] == rel[0]:
+            found = "/" + "/".join(theirs + rel[1:])
+            break
+        if theirs and root and theirs[-1] == root[-1]:
+            found = "/" + "/".join(theirs + rel)
+            break
+    return found
 
 
 def pick_library(libraries: list[dict], library_dir: str) -> str:

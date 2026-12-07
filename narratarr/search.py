@@ -57,10 +57,15 @@ def score(query: str, item: Listing) -> float:
     if not q:
         return 0.0
     both = f"{title} {author}"
+    # Matching the query against the title alone is for a query that's (part of) a title, typos and all.
+    # A query longer than the title also names something else, usually the author, so it's held up against
+    # title and author together: else "cuckoos egg clifford stoll" finds C. J. Cherryh's "Cuckoo's Egg"
+    # inside itself and ties with Stoll's book.
+    shorter = len(q) <= len(title) + 3
     s = max(
         fuzz.token_set_ratio(q, both),
-        fuzz.partial_ratio(q, title) if len(q) >= 4 else 0,
-        fuzz.WRatio(q, title),
+        fuzz.partial_ratio(q, title) if 4 <= len(q) and shorter else 0,
+        fuzz.WRatio(q, title) if shorter else fuzz.WRatio(q, both),
     )
     if q in both:
         s += 10  # exact phrase match beats fuzzy look-alikes

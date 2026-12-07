@@ -53,6 +53,59 @@ def first_author(author: str) -> str:
     return re.split(r",|&| and ", author or "", maxsplit=1)[0].strip()
 
 
+# "Book 2", "Vol. 3", "#4" in a release name; a range like "Books 1-3" isn't one book's place.
+_MARKER = re.compile(r"\b(?:book|bk|vol|volume|no|number)\.?\s*(\d{1,3}(?:\.\d+)?)\b(?!\s*(?:-|to|&)\s*\d)"
+                     r"|#\s*(\d{1,3}(?:\.\d+)?)\b(?!\s*(?:-|to|&)\s*\d)")
+_NOT_A_PLACE = {"kbps", "kbs", "kbit", "k", "mb", "gb", "hz", "khz", "cd", "cds", "disc", "discs", "hrs", "hours", "h", "of"}
+
+
+def _number(x) -> str:
+    """'01' -> '1', '1.50' -> '1.5'; '' for anything that isn't a number."""
+    try:
+        f = float(str(x).strip())
+    except ValueError:
+        return ""
+    return str(int(f)) if f.is_integer() else str(f)
+
+
+def _place(record: dict) -> str:
+    """Where a book sits in its series, from its series details, or ""."""
+    series = record.get("series") or []
+    first = series[0] if isinstance(series, list) and series and isinstance(series[0], dict) else {}
+    return _number(first.get("sequence") or "")
+
+
+def _number_cap(book: dict, item: dict, title: str) -> int:
+    """The most a result may score once the numbers are counted: book 2 of a series isn't book 1.
+
+    Numbers in the book's own title ("Bookname 1", "Fahrenheit 451") have to be in the result. A place in
+    the series ("Book 2", "#2", or a number straight after the title) has to be the book's own place when
+    that's known; when it isn't, anything past book 1 is left for a person to pick."""
+    raw = (item.get("release") or item.get("title") or "").lower()
+    words = normalize(raw).split()
+    own = re.findall(r"\d+", title)
+    if any(n not in words for n in own):
+        return 70
+    found = {_number(a or b) for a, b in _MARKER.findall(raw)}
+    tw = title.split()
+    for i in range(len(words) - len(tw)):
+        if tw and words[i:i + len(tw)] == tw:
+            after = words[i + len(tw)]
+            beyond = words[i + len(tw) + 1] if i + len(tw) + 1 < len(words) else ""
+            if after.isdigit() and len(after) <= 3 and beyond not in _NOT_A_PLACE:
+                found.add(_number(after))
+            break
+    found -= {_number(n) for n in own} | {""}
+    want, theirs = _place(book), _place(item)
+    if want and theirs and want != theirs:
+        return 70
+    if not found:
+        return 100
+    if want:
+        return 100 if want in found else 70
+    return 100 if found <= {"1"} else 80
+
+
 def match(book: dict, item: dict) -> int:
     """0-100: how sure we are that a search result is this book."""
     title = normalize(main_title(book["title"]))
@@ -67,7 +120,7 @@ def match(book: dict, item: dict) -> int:
         a = 100 if surname and surname in text.split() else fuzz.partial_ratio(author, text) if author else 50
     if t < 70:
         return round(t * 0.6)
-    score = round(0.7 * t + 0.3 * a)
+    score = min(round(0.7 * t + 0.3 * a), _number_cap(book, item, title))
     return min(score, 75) if author and a < 75 else score  # the right title by someone else isn't a match
 
 

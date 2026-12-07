@@ -31,7 +31,7 @@ from mutagen.mp4 import MP4, MP4FreeForm
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
 
-from . import config, db, ebooks, importer, layout, media, wanted
+from . import config, db, ebooks, importer, layout, media, safefetch, wanted
 
 log = logging.getLogger("narratarr.tidy")
 
@@ -488,18 +488,12 @@ def side_files(folder: Path, book: dict) -> list[str]:
 
 
 def _download_cover(url: str, folder: Path) -> None:
-    with httpx.Client(follow_redirects=True, timeout=20) as client, client.stream("GET", url) as resp:
-        kind = resp.headers.get("content-type", "").split(";")[0]
-        if not resp.is_success or not kind.startswith("image/"):
-            return
-        data, size = [], 0
-        for chunk in resp.iter_bytes(1 << 16):
-            size += len(chunk)
-            if size > MAX_COVER_BYTES:
-                return
-            data.append(chunk)
-    ext = {"image/png": "png", "image/webp": "webp"}.get(kind, "jpg")
-    (folder / f"cover.{ext}").write_bytes(b"".join(data))
+    """The book's cover from where its record says. Only from a public address: see safefetch."""
+    got = safefetch.fetch_image_sync(url, MAX_COVER_BYTES)
+    if got:
+        data, kind = got
+        ext = {"image/png": "png", "image/webp": "webp"}.get(kind, "jpg")
+        (folder / f"cover.{ext}").write_bytes(data)
 
 
 def tag_values(d: dict) -> dict[str, str]:

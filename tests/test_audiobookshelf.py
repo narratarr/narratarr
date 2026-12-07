@@ -25,6 +25,7 @@ class FakeABS:
             {"id": "lib-pods", "name": "Podcasts", "mediaType": "podcast", "folders": [{"fullPath": "/podcasts"}]},
         ]
         self.key_requests, self.scans, self.logins = [], [], []
+        self.watcher_disabled, self.announced = False, []
         self.items = {}  # library id -> [(path, relPath)], as Audiobookshelf found them
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -54,6 +55,12 @@ class FakeABS:
             return httpx.Response(401, text="Unauthorized")
         if path == "/api/libraries":
             return httpx.Response(200, json={"libraries": self.libraries})
+        if path == "/api/authorize" and request.method == "POST":
+            return httpx.Response(200, json={"user": {"id": "u1"}, "serverSettings": {
+                "scannerDisableWatcher": self.watcher_disabled}})
+        if path == "/api/watcher/update" and request.method == "POST":
+            self.announced.append(json.loads(request.content))
+            return httpx.Response(200, text="OK")
         if path.startswith("/api/libraries/") and path.endswith("/scan"):
             library_id = path.split("/")[3]
             if library_id not in {lib["id"] for lib in self.libraries}:
@@ -227,6 +234,84 @@ async def test_a_rejected_rescan_is_logged_not_swallowed(fake, caplog):
         await Worker()._notify_audiobookshelf(config.load())
     assert fake.scans == []
     assert "didn't accept Narratarr's key" in caplog.text
+
+
+def _placed(tmp_path, fake, *names):
+    """A new book filed in the library, beside one Audiobookshelf already has (at /audiobooks, a Docker mount)."""
+    library = tmp_path / "library"
+    book = library / "Frank Herbert" / "Dune"
+    for name in names:
+        (book / name).parent.mkdir(parents=True, exist_ok=True)
+        (book / name).write_bytes(b"audio")
+    db.insert({"source": "local", "source_url": "local:mistborn", "title": "Mistborn", "author": "Brandon Sanderson",
+               "status": "completed", "path": str(library / "Brandon Sanderson" / "Mistborn")})
+    fake.items["lib-books"] = [("/audiobooks/Brandon Sanderson/Mistborn", "Brandon Sanderson/Mistborn")]
+    config.update({"library_dir": str(library), "audiobookshelf_url": "http://abs:13378", "audiobookshelf_token": KEY,
+                   "audiobookshelf_library_id": "lib-books"})
+    return book
+
+
+async def test_a_new_book_goes_to_the_folder_watcher_not_a_whole_library_scan(fake, tmp_path):
+    # A whole-library scan racing the watcher over the same new folder is what added books twice.
+    book = _placed(tmp_path, fake, "Dune.m4b", "cover.jpg")
+    await Worker()._notify_audiobookshelf(config.load(), "audiobook", placed=book)
+    assert fake.scans == []
+    assert fake.announced == [{"libraryId": "lib-books", "path": "/audiobooks/Frank Herbert/Dune/Dune.m4b", "type": "add"}]
+
+
+async def test_each_disc_folder_is_announced_once(fake, tmp_path):
+    book = _placed(tmp_path, fake, "Disc 1/01.mp3", "Disc 1/02.mp3", "Disc 2/01.mp3")
+    await Worker()._notify_audiobookshelf(config.load(), "audiobook", placed=book)
+    assert [a["path"] for a in fake.announced] == ["/audiobooks/Frank Herbert/Dune/Disc 1/01.mp3",
+                                                   "/audiobooks/Frank Herbert/Dune/Disc 2/01.mp3"]
+
+
+@pytest.mark.parametrize("how", ["server", "library", "unknown", "outside"])
+async def test_without_a_watcher_or_a_known_path_it_rescans_as_before(fake, tmp_path, how):
+    book = _placed(tmp_path, fake, "Dune.m4b")
+    if how == "server":
+        fake.watcher_disabled = True
+    elif how == "library":
+        fake.libraries[0]["settings"] = {"disableWatcher": True}
+    elif how == "unknown":  # Audiobookshelf has none of Narratarr's books yet, so where it sees them is a guess
+        fake.items["lib-books"] = []
+    else:  # the learned place isn't a folder this library watches
+        fake.libraries[0]["folders"] = [{"fullPath": "/media/one"}, {"fullPath": "/media/two"}]
+    await Worker()._notify_audiobookshelf(config.load(), "audiobook", placed=book)
+    assert fake.announced == []
+    assert fake.scans == ["lib-books"]
+
+
+async def test_tidy_still_rescans_every_library(fake, tmp_path):
+    _placed(tmp_path, fake, "Dune.m4b")
+    await Worker()._notify_audiobookshelf(config.load(), "all")
+    assert fake.scans == ["lib-books"] and fake.announced == []
+
+
+MOUNT = (("root", "Audiobooks"), ("narratarr",))  # learned: Narratarr's /root/Audiobooks is their /narratarr
+
+
+@pytest.mark.parametrize("local, root, folders, learned, expected", [
+    ("/root/Audiobooks/A/B/x.m4b", "/root/Audiobooks", ["/narratarr"], MOUNT, "/narratarr/A/B/x.m4b"),
+    ("/data/A/B/x.m4b", "/data", ["/data"], None, "/data/A/B/x.m4b"),  # same path
+    ("/srv/lib/A/B/x.m4b", "/srv/lib", ["/podcasts", "/mnt/lib"], None, "/mnt/lib/A/B/x.m4b"),  # same folder name
+    ("/srv/lib/Audiobooks/A/B/x.m4b", "/srv/lib", ["/x/Ebooks", "/x/Audiobooks"], None, "/x/Audiobooks/A/B/x.m4b"),
+    ("/root/Audiobooks/A/B/x.m4b", "/root/Audiobooks", ["/audiobooks"], None, ""),  # a guess: not taken
+    ("/root/Audiobooks/A/B/x.m4b", "/root/Audiobooks", ["/other"], MOUNT, ""),  # learned, but not watched
+    ("/elsewhere/x.m4b", "/srv/lib", ["/audiobooks"], None, ""),  # not in the library
+    ("/srv/lib/A/x.m4b", "/srv/lib", ["C:\\Books"], None, ""),  # a Windows server
+])
+def test_their_path(local, root, folders, learned, expected):
+    assert audiobookshelf.their_path(local, root, folders, learned) == expected
+
+
+def test_learn_mapping_from_a_book_both_have():
+    books = [{"path": "/srv/lib/Audiobooks/Brandon Sanderson/Mistborn"}, {"path": "/srv/lib/Ebooks/X/Y/y.epub"}]
+    items = [{"path": "/x/Audiobooks/Brandon Sanderson/Mistborn", "missing": False}]
+    assert audiobookshelf.learn_mapping(books, items) == (("srv", "lib"), ("x",))
+    assert audiobookshelf.learn_mapping(books, [{"path": "/x/Other/Thing", "missing": False}]) is None
+    ebook = [{"path": "/a/lib/X/Y/y.epub"}]
+    assert audiobookshelf.learn_mapping(ebook, [{"path": "/b/X/Y", "missing": False}]) == (("a", "lib"), ("b",))
 
 
 # ---- the setup guide -------------------------------------------------------------------
