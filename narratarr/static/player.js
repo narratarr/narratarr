@@ -27,6 +27,7 @@ class Player {
     // file that's still loading gets shown, and saved over their real place.
     this.target = null;
     this.tries = 0;
+    this.seeks = 0;
     this.speed = load().speed || 1;
     this.sleep = { mode: 0, until: 0 };
     this.lastSave = 0;
@@ -83,9 +84,10 @@ class Player {
     t = Math.max(0, dur ? Math.min(t, dur - 0.25) : t);
     this.target = t;
     this.tries = 0;
+    const n = ++this.seeks;
     const i = this.fileAt(t);
     if (i !== this.fileIdx) await this.loadFile(i);
-    if (this.target !== t) return; // another seek took over while the file loaded
+    if (n !== this.seeks) return; // another seek took over while the file loaded
     this.audio.currentTime = Math.max(0, t - this.file.offset);
     if (play) await this.play();
     this.render();
