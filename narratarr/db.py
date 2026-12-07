@@ -14,7 +14,9 @@ from . import config
 # Lifecycle of a book:
 #   wanted -> queued -> resolving -> caching -> downloading -> organizing -> completed
 #                                     any step can land in -> failed
-STATUSES = ("requested", "wanted", "queued", "resolving", "caching", "downloading", "organizing", "completed", "failed")
+#   completed -> missing (its files are gone from disk) -> wanted again, or removed
+STATUSES = ("requested", "wanted", "queued", "resolving", "caching", "downloading", "organizing", "completed",
+            "missing", "failed")
 ACTIVE = ("queued", "resolving", "caching", "downloading", "organizing")
 
 SCHEMA = """
