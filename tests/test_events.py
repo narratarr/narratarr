@@ -27,7 +27,7 @@ def fresh_counter(monkeypatch):
     Progress saves are deliberately quiet for a while after a bump, so each test starts with a
     counter that has just been silent forever rather than whatever the test before it left.
     """
-    monkeypatch.setattr(events, "_state", {"version": 0, "coalesced_at": 0.0})
+    monkeypatch.setattr(events, "_state", {"version": 0, "coalesced_at": None})
     monkeypatch.setattr(events, "_open", {})
 
 
@@ -62,6 +62,17 @@ def test_removing_a_book_moves_the_version():
 
 def test_recording_someones_place_moves_the_version():
     """The shelf shows how far you got, so a position is a library change like any other."""
+    book = _book()
+    before = events.library_version()
+    db.save_progress(1, book["id"], position=42.0, duration=3600.0)
+    assert events.library_version() > before
+
+
+def test_the_first_progress_save_bumps_even_on_a_freshly_booted_machine(monkeypatch):
+    """time.monotonic() counts from boot, and a CI runner can be less than a minute old. Treating
+    "no coalesced bump yet" as 0.0 made `now - 0.0` smaller than the window there, so the first
+    save of the run was swallowed and the shelf stayed stale until something else wrote."""
+    monkeypatch.setattr(events.time, "monotonic", lambda: 30.0)  # the box booted half a minute ago
     book = _book()
     before = events.library_version()
     db.save_progress(1, book["id"], position=42.0, duration=3600.0)

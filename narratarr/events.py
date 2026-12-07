@@ -45,7 +45,10 @@ EPOCH = secrets.token_hex(6)
 # rest of the page needs.
 MAX_STREAMS_PER_USER = 8
 
-_state = {"version": 0, "coalesced_at": 0.0}
+# coalesced_at is None when no coalesced bump has landed yet. It must never be 0.0: monotonic()
+# counts from boot, and on a freshly booted machine "now minus zero" can be smaller than the
+# coalescing window, which would swallow the first progress save of the run for no reason.
+_state: dict = {"version": 0, "coalesced_at": None}
 _open: dict[int, int] = {}
 
 
@@ -62,7 +65,8 @@ def bump(coalesce_seconds: float = 0.0) -> int:
     """
     now = time.monotonic()
     if coalesce_seconds:
-        if now - _state["coalesced_at"] < coalesce_seconds:
+        last = _state["coalesced_at"]
+        if last is not None and now - last < coalesce_seconds:
             return _state["version"]
         _state["coalesced_at"] = now
     _state["version"] += 1
