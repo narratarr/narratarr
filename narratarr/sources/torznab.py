@@ -170,8 +170,17 @@ async def fetch(url: str, base: str, api_key: str, transport: httpx.AsyncBaseTra
                                 who="your indexer")
 
 
+def source_name(indexer_id: str) -> str:
+    """The name one indexer's books are stored under, and the name they are downloaded through.
+
+    The id keeps two indexers apart: a grab records this, and the worker resolves it back to the
+    same instance, so indexer B is fetched from indexer B. The bare "torznab" stays for a book
+    grabbed before the list existed, and for the one migrated indexer that has no id of its own.
+    """
+    return f"torznab:{indexer_id}" if indexer_id and indexer_id != "torznab" else "torznab"
+
+
 class Torznab:
-    name = "torznab"
     label = "Torznab"
     description = "Searches any Torznab indexer: Jackett, or Prowlarr's Torznab endpoint."
     default_label = "Latest from your indexers"
@@ -187,6 +196,9 @@ class Torznab:
         # in routing rules and in the messages each one raises.
         self.label = name or "Torznab"
         self.id = source_id
+        # Not the class's "torznab": a grab records this as the book's source, and it has to name
+        # the indexer it came from, or every grab would resolve to the first one.
+        self.name = source_name(source_id)
 
     # ---- Source interface ----------------------------------------------------
 

@@ -583,7 +583,9 @@ async def download(book_id: int, request: Request):
         _worker().poke()
         return db.get(book_id)
     changes = {"client_job_id": ""} if book["status"] == "failed" else {}  # a failed client job starts over
-    db.update(book_id, status="queued", error="", progress=0, detail="", **changes)
+    # Asking for it again is a fresh set of attempts: a book that used them up must not fail at the
+    # first hiccup of its second go.
+    db.update(book_id, status="queued", error="", progress=0, detail="", client_retries=0, retry_at=None, **changes)
     _worker().poke()
     return db.get(book_id)
 

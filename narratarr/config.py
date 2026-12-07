@@ -65,6 +65,9 @@ class Settings:
     # builds it from the flat settings above the first time, exactly like the clients list, so an
     # existing install keeps working untouched.
     torznab_indexers: list = field(default_factory=list)
+    # Whether that list has been built from the flat settings above. Once it has, the flat fields are
+    # no longer read: an empty list means "no indexers", which is what deleting the last card saves.
+    torznab_migrated: bool = False
     # How long to wait before trying a book again when its download client was unreachable, in
     # minutes, oldest first. One entry per attempt; empty means a little outage fails the book, as
     # it did before. Four tries over about three quarters of an hour is the default because that
@@ -330,6 +333,14 @@ def update(changes: dict) -> Settings:
             refresh_clients(s)  # a caller still using the flat fields
         if touched_torznab_flat and not indexers_given:
             refresh_torznab(s)  # likewise for the old Torznab fields
+        if indexers_given:
+            s.torznab_migrated = True
+            # The list is the record now, so the flat pair goes: left behind, it would let the
+            # migration and `torznab_entries()` rebuild an indexer the user just deleted.
+            if "torznab_url" not in changes:
+                s.torznab_url = ""
+            if "torznab_api_key" not in changes:
+                s.torznab_api_key = ""
         # A removed client must not leave the default pointing at nothing.
         ids = [c["id"] for c in s.clients]
         if s.default_client not in ids:
@@ -385,7 +396,7 @@ def parse_retry_minutes(value) -> str:
     for item in raw:
         try:
             minutes = int(float(item))
-        except ValueError:
+        except (ValueError, OverflowError):  # OverflowError: "inf" and "1e400" are floats, not integers
             raise ValueError(f"'{item}' isn't a number of minutes.") from None
         if minutes < 1:
             raise ValueError("Wait at least a minute before trying again.")
@@ -518,7 +529,13 @@ def migrate_torznab(s: Settings) -> None:
 
     The upgrade promise is the same as for download clients: an address and key that worked keep
     working, under the name the old screen used, so nothing has to be re-entered after updating.
+    The flag records that it ran, so the flat fields cannot rebuild an indexer the user deleted.
     """
+    if s.torznab_migrated:
+        return
+    # The flag is set when the list becomes the record (a list was saved, or this migration built
+    # one) — never merely because this function ran. Set here, a restart would stop an install whose
+    # list has not been written yet from ever being migrated.
     if s.torznab_indexers or not (s.torznab_url and s.torznab_api_key):
         return
     s.torznab_indexers = [{
@@ -529,17 +546,19 @@ def migrate_torznab(s: Settings) -> None:
         "categories": s.torznab_categories or TORZNAB_DEFAULTS["categories"],
         "ebook_categories": s.torznab_ebook_categories or TORZNAB_DEFAULTS["ebook_categories"],
     }]
+    s.torznab_migrated = True
 
 
 def torznab_entries(s: Settings) -> list[dict]:
     """The configured Torznab indexers, in the user's order.
 
-    Falls back to the flat settings for an install whose list has not been written yet, so every
-    caller has one answer and no caller has to know about the old shape.
+    Falls back to the flat settings only for an install the migration has not been through yet, so
+    every caller has one answer and no caller has to know about the old shape. Once it has, an empty
+    list is the user having deleted every card, and nothing is searched.
     """
     if s.torznab_indexers:
         return [e for e in s.torznab_indexers if isinstance(e, dict) and e.get("url") and e.get("api_key")]
-    if s.torznab_url and s.torznab_api_key:
+    if not s.torznab_migrated and s.torznab_url and s.torznab_api_key:
         return [{
             "id": "torznab", "name": "Torznab", "url": s.torznab_url, "api_key": s.torznab_api_key,
             "categories": s.torznab_categories or TORZNAB_DEFAULTS["categories"],

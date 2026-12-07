@@ -43,7 +43,13 @@ def is_bad_release(e: BaseException) -> bool:
 # client modules build their message with reach.explain() and raise `from` the connection error, so
 # the cause is the original transport failure. Retrying the same book once the client is back costs
 # nothing; replacing the release would only fail the same way.
-_TRANSPORT_ERRORS = (httpx.TransportError, ConnectionError, TimeoutError, OSError)
+#
+# Only the client's own connection failing counts. OSError is not on this list on purpose: disk full,
+# a permission denied and a dropped mount arrive as OSError too, and waiting four attempts then
+# re-downloading the release would not make any of them better. Nor is `__context__` followed, which
+# is set implicitly: a disk error raised while a transport error was being handled would otherwise
+# read as another outage.
+_TRANSPORT_ERRORS = (httpx.TransportError, ConnectionError, TimeoutError)
 
 
 def is_client_unreachable(e: BaseException) -> bool:
@@ -57,7 +63,7 @@ def is_client_unreachable(e: BaseException) -> bool:
 
     if isinstance(e, ProwlarrError):
         return False
-    for candidate in (e, e.__cause__, e.__context__):
+    for candidate in (e, e.__cause__):
         if isinstance(candidate, _TRANSPORT_ERRORS):
             return True
     return False

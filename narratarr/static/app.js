@@ -3338,8 +3338,8 @@ function Settings(root, page) {
         <details class="set-more">
           <summary>Categories</summary>
           <div class="set-grid">
-            ${grid(i, "categories", "Audiobooks", indexer.categories, "mono")}
-            ${grid(i, "ebook_categories", "Ebooks", indexer.ebook_categories, "mono")}
+            ${torznabField(i, "categories", "Audiobooks", indexer.categories, "mono")}
+            ${torznabField(i, "ebook_categories", "Ebooks", indexer.ebook_categories, "mono")}
           </div>
           <span class="hint"><code>3030</code> is Audio › Audiobook and <code>7020</code> is Books › EBook.</span>
         </details>

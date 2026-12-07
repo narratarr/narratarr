@@ -5,15 +5,16 @@ from .audiobookbay import AudiobookBay
 from .base import Category, Details, Listing, Page, Source
 from .openlibrary import OpenLibrary
 from .prowlarr import Prowlarr, ProwlarrError
-from .torznab import Torznab, TorznabError
+from .torznab import Torznab, TorznabError, source_name
 
 ORDER = ("librivox", "oldtimeradio", "audiobookbay", "prowlarr", "torznab", "audible", "openlibrary")
 CATALOGS = ("audible", "openlibrary")  # where book details come from; the book itself comes from your indexers
 
 
 def _torznab_key(indexer: dict) -> str:
-    """The source name one indexer's books are stored under. The id keeps two indexers apart."""
-    return f"torznab:{indexer['id']}" if indexer.get("id") not in ("", "torznab") else "torznab"
+    """The key one indexer's books are stored under: its instance name, so a grab from it resolves
+    back to this same indexer's address and key."""
+    return source_name(str(indexer.get("id") or ""))
 
 
 def torznab_sources() -> dict[str, Torznab]:

@@ -188,7 +188,7 @@ async def grab(book_id: int, url: str, source_name: str, status: str = "queued")
         size=d.size or book["size"], indexer=d.indexer, release=d.release or d.title,
         description=book["description"] or d.description, cover_url=book["cover_url"] or d.cover_url,
         status=status, error="", detail="", progress=0, client_job_id="", download_client="", rd_torrent_id="",
-        search_note="", found_by_search=0,
+        search_note="", found_by_search=0, client_retries=0, retry_at=None,
     )
     return db.get(book_id)
 
