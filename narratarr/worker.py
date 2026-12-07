@@ -514,7 +514,10 @@ class Worker:
             return
         db.update(book["id"], detail="Converting MP3s to M4B…")
         result = await convert.to_m4b(
-            book, tmp, settings, report=lambda text: db.update(book["id"], detail=text)
+            book, tmp, settings, report=lambda text: db.update(book["id"], detail=text),
+            # The worker's own thread runner, so cancelling the book or shutting down stops ffmpeg
+            # instead of leaving it encoding for half an hour with nothing to receive it.
+            run=lambda fn, *a: self._in_thread(book["id"], fn, *a),
         )
         if result is None:
             db.update(book["id"], detail="Couldn't convert to M4B, filing the MP3s instead.")

@@ -25,6 +25,15 @@ def mp3(path: Path, seconds: float = 1.0, title: str = "") -> Path:
     return path
 
 
+def as_torrent_links(*paths: Path) -> None:
+    """Turn these files into hard links, the way a torrent client's download folder is: the name in
+    the folder and the seeding copy are two names for one inode, so dropping either frees nothing."""
+    for p in paths:
+        seed = p.with_name(p.name + ".seeding")
+        p.rename(seed)
+        p.hardlink_to(seed)
+
+
 # ---- decisions ----------------------------------------------------------------------------
 
 
@@ -134,8 +143,8 @@ def test_channels_one_or_two_is_accepted(value):
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg is not installed")
 async def test_a_folder_of_mp3s_becomes_one_tagged_m4b_with_chapters(tmp_path):
-    mp3(tmp_path / "01 - Opening.mp3", seconds=1.0, title="Opening")
-    mp3(tmp_path / "02 - Closing.mp3", seconds=1.0, title="Closing")
+    as_torrent_links(mp3(tmp_path / "01 - Opening.mp3", seconds=1.0, title="Opening"),
+                     mp3(tmp_path / "02 - Closing.mp3", seconds=1.0, title="Closing"))
     (tmp_path / "cover.jpg").write_bytes(b"not a real jpeg, and ffmpeg will say so")
     book = {"id": 1, "kind": "audiobook", "title": "Dune", "author": "Frank Herbert"}
 
@@ -148,6 +157,40 @@ async def test_a_folder_of_mp3s_becomes_one_tagged_m4b_with_chapters(tmp_path):
     assert len(chapters) >= 2, f"expected two chapters, got {chapters}"
     titles = [t for _, t in chapters]
     assert any("Opening" in t for t in titles) or titles[0].startswith("Chapter")
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg is not installed")
+async def test_a_download_that_is_the_only_copy_keeps_its_mp3s(tmp_path):
+    """Usenet, debrid and direct downloads land in tmp with no seeding copy behind them: deleting
+    those for a lossy re-encode throws the download away."""
+    mp3(tmp_path / "01.mp3", seconds=1.0)
+    mp3(tmp_path / "02.mp3", seconds=1.0)
+    book = {"id": 9, "kind": "audiobook", "title": "Dune", "author": "Frank Herbert",
+            "source": "sabnzbd"}
+
+    out = await convert.to_m4b(book, tmp_path, config.update({"convert_mp3_to_m4b": True}))
+
+    assert out is not None and out.is_file()
+    assert len(list(tmp_path.glob("*.mp3"))) == 2, "the only copy of the audio stays"
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg is not installed")
+async def test_a_local_import_is_left_alone(tmp_path):
+    """Someone's own folder is not a download: it is not converted and nothing is deleted."""
+    mp3(tmp_path / "01.mp3", seconds=1.0)
+    book = {"id": 10, "kind": "audiobook", "title": "Dune", "author": "A", "source": "local"}
+
+    assert await convert.to_m4b(book, tmp_path, config.update({"convert_mp3_to_m4b": True})) is None
+    assert len(list(tmp_path.glob("*.mp3"))) == 1
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg is not installed")
+async def test_a_newline_in_a_name_is_refused(tmp_path):
+    """With -safe 0 a newline would start a second entry in the concat list."""
+    bad = tmp_path / "01.mp3"
+    mp3(bad, seconds=1.0)
+    with pytest.raises(ValueError):
+        convert._concat_escape(Path("/tmp/a\nb.mp3"))
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg is not installed")
@@ -221,6 +264,27 @@ async def test_the_seeding_copy_survives_and_is_not_modified(tmp_path):
     assert original.stat().st_nlink == 1
 
 
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg is not installed")
+async def test_a_failure_after_the_tracks_are_moved_puts_them_back(tmp_path, monkeypatch):
+    """The critical one: tag writing raises after the tracks were moved aside. Nothing may be lost."""
+    from narratarr import tidy
+
+    as_torrent_links(mp3(tmp_path / "01.mp3", seconds=1.0), mp3(tmp_path / "02.mp3", seconds=1.0))
+    book = {"id": 11, "kind": "audiobook", "title": "Dune", "author": "Frank Herbert"}
+
+    def boom(*a, **kw):
+        raise RuntimeError("mutagen said no")
+
+    monkeypatch.setattr(tidy, "write_tags", boom)
+
+    out = await convert.to_m4b(book, tmp_path, config.update({"convert_mp3_to_m4b": True}))
+
+    assert out is None
+    assert sorted(p.name for p in tmp_path.glob("*.mp3")) == ["01.mp3", "02.mp3"], "the tracks come back"
+    assert not list(tmp_path.glob("*.m4b")), "no half-finished M4B is left for the library"
+    assert not list(tmp_path.glob("*.part"))
+
+
 # ---- through the worker: the library gets what the setting decides ------------------------
 
 
@@ -234,7 +298,9 @@ def _local_book_with_mp3s(isolated_data, count=2):
     return db.insert(importer.as_book(importer.read_meta(src, src.parent), "move", "queued"))
 
 
-async def test_the_worker_files_the_m4b_and_not_the_mp3s(tmp_path, isolated_data):
+async def test_the_worker_leaves_a_move_import_alone(isolated_data):
+    """A move import is someone's own folder, and the copy in it is the only one: converting would
+    delete their files, so the tracks are what gets filed."""
     from narratarr import db
     from narratarr.worker import Worker
 
@@ -246,8 +312,8 @@ async def test_the_worker_files_the_m4b_and_not_the_mp3s(tmp_path, isolated_data
     done = db.get(book["id"])
     dest = Path(done["path"])
     assert done["status"] == "completed", done["error"]
-    assert list(dest.glob("*.m4b")), f"expected an M4B in {dest}: {list(dest.iterdir())}"
-    assert not list(dest.glob("*.mp3")), "the tracks belong in the download folder, not the library"
+    assert len(list(dest.glob("*.mp3"))) == 2, f"the imported tracks belong in the library: {list(dest.iterdir())}"
+    assert not list(dest.glob("*.m4b"))
 
 
 async def test_switched_off_files_the_mp3s_as_before(isolated_data):
