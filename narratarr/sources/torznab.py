@@ -170,21 +170,41 @@ async def fetch(url: str, base: str, api_key: str, transport: httpx.AsyncBaseTra
                                 who="your indexer")
 
 
+def source_name(indexer_id: str) -> str:
+    """The name one indexer's books are stored under, and the name they are downloaded through.
+
+    The id keeps two indexers apart: a grab records this, and the worker resolves it back to the
+    same instance, so indexer B is fetched from indexer B. The bare "torznab" stays for a book
+    grabbed before the list existed, and for the one migrated indexer that has no id of its own.
+    """
+    return f"torznab:{indexer_id}" if indexer_id and indexer_id != "torznab" else "torznab"
+
+
 class Torznab:
-    name = "torznab"
     label = "Torznab"
     description = "Searches any Torznab indexer: Jackett, or Prowlarr's Torznab endpoint."
     default_label = "Latest from your indexers"
     delivery = "indexer"
 
     def __init__(self, url: str, api_key: str, categories: str = "3030",
-                 client: httpx.AsyncClient | None = None):
+                 client: httpx.AsyncClient | None = None, name: str = "Torznab", source_id: str = "torznab"):
         self.base = url.rstrip("/")
         self.api_key = api_key
         self.cats = [c for c in re.split(r"[,\s]+", categories or "") if c.isdigit()] or ["3030"]
         self._client = client
+        # The user's name for this endpoint, so several Torznab indexers are told apart in Discover,
+        # in routing rules and in the messages each one raises.
+        self.label = name or "Torznab"
+        self.id = source_id
+        # Not the class's "torznab": a grab records this as the book's source, and it has to name
+        # the indexer it came from, or every grab would resolve to the first one.
+        self.name = source_name(source_id)
 
     # ---- Source interface ----------------------------------------------------
+
+    def for_ebooks(self, categories: str) -> "Torznab":
+        """This same indexer again, searching the categories ebooks live in."""
+        return Torznab(self.base, self.api_key, categories or "7020", name=self.label, source_id=self.id)
 
     def owns(self, url: str) -> bool:
         return url in _releases
