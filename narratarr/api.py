@@ -795,23 +795,24 @@ async def stream(book_id: int, index: int):
 
 
 @app.get("/api/image")
-async def image_proxy(url: str = ""):
+async def image_proxy(url: str = "", sig: str = ""):
     """Cover art, fetched by Narratarr instead of the reader's browser (issue #24).
 
-    Only hosts an admin has already configured are fetchable, so this cannot be used to reach
-    arbitrary addresses. The content type is passed through and the response is cacheable, because
-    the same covers are requested on every page.
+    The signature is the authorisation: only a URL Narratarr rewrote has a valid `sig`, so a
+    hand-made `?url=` gets nothing, and an app with an access token rather than a cookie can load
+    covers. The content type is passed through and the response is cacheable for this reader only.
+    A refusal says nothing about what is upstream, so this cannot be used to probe a network.
     """
     try:
-        body, content_type = await imageproxy.fetch(url, config.load())
-    except imageproxy.NotAllowed as e:
-        raise HTTPException(403, str(e))
-    except imageproxy.Failed as e:
-        raise HTTPException(502, str(e))
+        body, content_type = await imageproxy.fetch(url, config.load(), sig)
+    except imageproxy.NotAllowed:
+        raise HTTPException(403, imageproxy.REFUSED)
+    except imageproxy.Failed:
+        raise HTTPException(502, imageproxy.FAILED)
     return Response(
         body,
         media_type=content_type,
-        headers={"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"},
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )
 
 
