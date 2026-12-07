@@ -2,6 +2,11 @@
 
 All notable changes to Narratarr. The app shows this under **Settings → Updates**.
 
+## 0.9.9 — 2026-12-07
+
+- **Chapters play again in books split into parts.** Since 0.9.8, picking a chapter that starts a new file (common in books made of many MP3s) went to the right place but stayed paused. It plays now.
+- **Security updates for two libraries.** soupsieve (used to read AudiobookBay pages) and opentelemetry-api are updated to versions that fix known slowdown bugs. Neither could be triggered in Narratarr as it runs today.
+
 ## 0.9.8 — 2026-11-27
 
 - **Pick up where you left off on an iPhone.** Reopening a book in the built-in player on an iPhone could start it from the beginning, and save the beginning as your place. Safari there doesn't load a book until you press play, and the player took the still-loading file's 0:00 for where you were. Now it keeps your place until the audio gets there, and tries again if Safari ignores the jump. A book that already lost its place needs dragging back to it once.
