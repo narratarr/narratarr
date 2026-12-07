@@ -315,6 +315,18 @@ def test_import_inplace_from_the_recorded_folder_restores(client, isolated_data)
     assert len(db.list_books()) == 2
 
 
+def test_listeners_cant_remove_a_missing_book_they_asked_for(client, isolated_data, monkeypatch):
+    """A missing book is still in the library, so it isn't the listener's to take back."""
+    lib = Path(config.load().library_dir)
+    add_book(lib, "Kept")
+    book = add_book(lib, "Dune")
+    db.update(book["id"], status="missing", requested_by=2)
+    listener = {"id": 2, "username": "lis", "role": "listener", "created_at": 0}
+    monkeypatch.setattr(auth, "current_user", lambda request: listener)
+    assert client.delete(f"/api/library/{book['id']}").status_code == 403
+    assert db.get(book["id"]) is not None
+
+
 def test_listeners_cant_reconcile(client, monkeypatch):
     listener = {"id": 2, "username": "lis", "role": "listener", "created_at": 0}
     monkeypatch.setattr(auth, "current_user", lambda request: listener)

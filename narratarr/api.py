@@ -784,7 +784,7 @@ async def remove_book(book_id: int, request: Request, delete_files: bool = False
     book = _get_or_404(book_id)
     me = request.state.user
     if me["role"] != "admin":
-        if book.get("requested_by") != me["id"] or book["status"] == "completed":
+        if book.get("requested_by") != me["id"] or book["status"] in ("completed", "missing"):
             raise HTTPException(403, "You can remove the books you asked for, until they're in the library.")
         delete_files = False
     return await remove(book_id, delete_files)
