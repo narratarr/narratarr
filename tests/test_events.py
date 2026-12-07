@@ -7,15 +7,28 @@ something, and a refetch it doesn't need is a 304.
 
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import ADMIN
 from narratarr import api, db, events
 
 PACKAGE = Path(__file__).parent.parent / "narratarr"
 SOURCE = (PACKAGE / "static" / "app.js").read_text()
+
+
+@pytest.fixture(autouse=True)
+def fresh_counter(monkeypatch):
+    """The version counter and the stream slots belong to one run of the server, not to a test.
+
+    Progress saves are deliberately quiet for a while after a bump, so each test starts with a
+    counter that has just been silent forever rather than whatever the test before it left.
+    """
+    monkeypatch.setattr(events, "_state", {"version": 0, "coalesced_at": 0.0})
+    monkeypatch.setattr(events, "_open", {})
 
 
 # ---- the counter: every mutation, and only mutations --------------------------------------
@@ -55,6 +68,43 @@ def test_recording_someones_place_moves_the_version():
     assert events.library_version() > before
 
 
+def test_a_position_saved_again_a_moment_later_does_not_move_the_version():
+    """A player saves every ten seconds; bumping on each would refetch every tab that often."""
+    book = _book()
+    db.save_progress(1, book["id"], position=42.0, duration=3600.0)
+    before = events.library_version()
+    db.save_progress(1, book["id"], position=52.0, duration=3600.0)
+    assert events.library_version() == before
+
+
+def test_a_position_saved_a_while_later_moves_it_again(monkeypatch):
+    book = _book()
+    db.save_progress(1, book["id"], position=42.0, duration=3600.0)
+    before = events.library_version()
+    monkeypatch.setitem(events._state, "coalesced_at", time.monotonic() - events.PROGRESS_BUMP_SECONDS - 1)
+    db.save_progress(1, book["id"], position=52.0, duration=3600.0)
+    assert events.library_version() > before
+
+
+def test_finishing_a_book_always_shows_straight_away():
+    """The one progress save that can't wait: it changes the shelf, not just a number on it."""
+    book = _book()
+    db.save_progress(1, book["id"], position=42.0, duration=3600.0)
+    before = events.library_version()
+    db.save_progress(1, book["id"], finished=True)
+    assert events.library_version() > before
+
+
+def test_removing_a_user_moves_the_version():
+    """Deleting an account blanks the 'asked for by' name on its books without touching a row."""
+    from narratarr import users
+
+    made = users.create("gone", "password-1")
+    before = events.library_version()
+    users.delete(made["id"])
+    assert events.library_version() > before
+
+
 def test_reading_the_library_does_not_move_the_version():
     _book()
     before = events.library_version()
@@ -74,7 +124,7 @@ def test_every_runtime_write_to_the_books_table_goes_through_a_bump():
     runtime = source[: source.index("def init(")] + source[source.index("def _row("):]
     writes = re.findall(r"(?:UPDATE|INSERT INTO|DELETE FROM)\s+books\b", runtime)
     assert len(writes) == 3, writes          # insert, update, delete
-    assert source.count("events.bump()") == 4, source.count("events.bump()")   # those three, plus progress
+    assert source.count("events.bump(") == 4, source.count("events.bump(")   # those three, plus progress
 
 
 # ---- the message format ------------------------------------------------------------------
@@ -89,9 +139,11 @@ def test_the_heartbeat_is_short_enough_for_a_proxy():
     assert events.HEARTBEAT_SECONDS <= 30
 
 
-def test_the_heartbeat_is_a_comment_line_so_no_client_tries_to_parse_it():
-    source = (PACKAGE / "events.py").read_text()
-    assert re.search(r'yield ": ping\\n\\n"', source)
+def test_the_heartbeat_is_a_named_event_rather_than_a_comment():
+    """`: ping` is an SSE comment: no browser ever sees it, so a proxy that holds the stream open
+    without delivering anything looks exactly like a healthy one. A named event does reach the
+    client, which can then stop trusting the stream."""
+    assert events.ping() == "event: ping\ndata: {}\n\n"
 
 
 # ---- the stream --------------------------------------------------------------------------
@@ -139,17 +191,35 @@ def test_the_stream_reports_a_change_while_it_is_open(client, monkeypatch):
     assert second["type"] == "library_changed"
 
 
-def test_the_stream_sends_a_heartbeat_comment_when_nothing_happens(client, monkeypatch):
+def test_the_stream_sends_a_ping_when_nothing_happens(client, monkeypatch):
     monkeypatch.setattr(events, "TICK_SECONDS", 0.01)
     monkeypatch.setattr(events, "HEARTBEAT_SECONDS", 0.03)
     with client.stream("GET", "/api/events") as r:
         # A comprehension would wait for the stream to end, and it never does.
-        pings = []
+        seen = []
         for line in r.iter_lines():
-            if line.startswith(":"):
-                pings.append(line)
+            if line.startswith("event: "):
+                seen.append(line)
                 break
-        assert pings == [": ping"]
+        assert seen == ["event: ping"]
+
+
+def test_one_account_cannot_hold_endless_streams(client, monkeypatch):
+    """Each tab is a connection the browser wants back (~6 per host on plain HTTP)."""
+    monkeypatch.setattr(events, "MAX_STREAMS_PER_USER", 1)
+    assert events.claim(ADMIN["id"])                       # a tab that never let go
+    assert client.get("/api/events").status_code == 429
+    events.release(ADMIN["id"])
+    assert not events._open
+
+
+def test_the_stream_limit_is_per_person_not_per_server(monkeypatch):
+    monkeypatch.setattr(events, "MAX_STREAMS_PER_USER", 1)
+    assert events.claim(1) and not events.claim(1)  # one person's tabs are their own business
+    assert events.claim(2)
+    events.release(1)
+    events.release(2)
+    assert not events._open
 
 
 # ---- the ETag: a refetch that has nothing to do is cheap ----------------------------------
@@ -159,12 +229,50 @@ def test_the_library_carries_an_etag_and_answers_a_matching_one_with_304(client)
     first = client.get("/api/library")
     assert first.status_code == 200
     tag = first.headers["etag"]
-    assert tag == f'W/"{events.library_version()}"'
+    assert tag == f'W/"{events.EPOCH}-{ADMIN["id"]}-{events.library_version()}"'
 
     again = client.get("/api/library", headers={"If-None-Match": tag})
     assert again.status_code == 304
     assert again.content == b""
     assert again.headers["etag"] == tag
+
+
+def test_one_persons_shelf_is_never_another_persons_304(client, monkeypatch):
+    """A shared phone, or a caching proxy in front of the house: the tag has to name the viewer,
+    because the books it describes carry that viewer's own place in each one."""
+    from narratarr import auth
+
+    mine = client.get("/api/library")
+    monkeypatch.setattr(auth, "current_user", lambda request: {**ADMIN, "id": 2, "username": "someone-else"})
+    theirs = client.get("/api/library")
+    assert mine.headers["etag"] != theirs.headers["etag"]
+    stale = client.get("/api/library", headers={"If-None-Match": mine.headers["etag"]})
+    assert stale.status_code == 200
+
+
+def test_the_library_may_not_be_stored_by_anything_shared(client):
+    was = client.get("/api/library")
+    assert was.headers["cache-control"] == "private, no-cache"
+    assert was.headers["vary"] == "Cookie"
+    # The 304 says the same, or a cache that kept the 200 would still hand it to the next person.
+    again = client.get("/api/library", headers={"If-None-Match": was.headers["etag"]})
+    assert again.status_code == 304
+    assert again.headers["cache-control"] == "private, no-cache"
+    assert again.headers["vary"] == "Cookie"
+
+
+def test_a_restart_makes_a_cached_tag_useless(client, monkeypatch):
+    """The counter starts at 0 again after a restart, so a tag must name the run, not just `W/"7"`."""
+    tag = client.get("/api/library").headers["etag"]
+    monkeypatch.setattr(events, "EPOCH", "0123456789ab")   # the next time the process starts
+    stale = client.get("/api/library", headers={"If-None-Match": tag})
+    assert stale.status_code == 200
+    assert stale.headers["etag"] != tag
+
+
+def test_the_epoch_is_random_for_every_process():
+    source = (PACKAGE / "events.py").read_text()
+    assert re.search(r"EPOCH = secrets\.token_hex\(", source)
 
 
 def test_the_etag_changes_when_the_library_does_and_the_old_one_stops_working(client):
@@ -214,6 +322,24 @@ def test_a_reconnect_does_not_trust_what_it_rendered():
     """The version is the whole point: after a gap, look once rather than assume."""
     assert "state.eventsVersion = 0;" in SOURCE
     assert "if (!state.eventsVersion)" in SOURCE
+
+
+def test_the_frontend_stops_trusting_a_stream_that_goes_quiet():
+    """A buffering proxy holds the stream open and delivers nothing: no data, and no onerror either.
+    The ping is the only thing that can tell the client, so it watches for its absence."""
+    assert 'addEventListener("ping"' in SOURCE
+    assert re.search(r"LIBRARY_SILENCE\s*=\s*45000", SOURCE)
+    assert "function watchLibraryStream()" in SOURCE
+
+
+def test_a_hidden_tab_lets_go_of_its_stream():
+    assert 'addEventListener("visibilitychange"' in SOURCE
+    assert "if (document.hidden) return" in SOURCE   # don't open one in the first place
+    assert "closeLibraryStream();" in SOURCE         # and let go when it goes away
+
+
+def test_shutdown_does_not_wait_on_the_open_streams():
+    assert "timeout_graceful_shutdown" in (PACKAGE / "__main__.py").read_text()
 
 
 def test_an_old_browser_without_eventsource_still_works():

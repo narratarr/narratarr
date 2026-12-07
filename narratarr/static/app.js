@@ -281,11 +281,14 @@ function updateBadges() {
 const LIBRARY_DEBOUNCE = 1000;   // a download in flight bumps the version constantly; one refetch a second is plenty
 const LIBRARY_SLOW_POLL = 30000; // no stream (old browser, proxy eating the connection): fall back, slow
 const LIBRARY_RETRY = 30000;     // how often to try the stream again while falling back
+const LIBRARY_SILENCE = 45000;   // the server pings every 20s, so this much quiet means a proxy is holding it
 
 let libraryEvents = null;
 let libraryPoll = null;
 let libraryRetry = null;
 let libraryRefetch = null;
+let libraryWatchdog = null;
+let libraryHeard = 0;
 
 function refetchLibrarySoon() {
   clearTimeout(libraryRefetch);
@@ -297,12 +300,49 @@ function slowLibraryPoll(on) {
   if (!on && libraryPoll) { clearInterval(libraryPoll); libraryPoll = null; }
 }
 
+// Let go of the stream: the tab is hidden, or the connection is dead and being retried.
+function closeLibraryStream() {
+  libraryEvents?.close();
+  libraryEvents = null;
+  clearInterval(libraryWatchdog);
+  clearTimeout(libraryRetry);
+  libraryWatchdog = libraryRetry = null;
+}
+
+// The stream is gone: poll slowly in the meantime, and try the stream again in a while.
+function dropLibraryStream() {
+  closeLibraryStream();
+  state.eventsVersion = 0;          // whatever we rendered, we can't trust it after a gap
+  slowLibraryPoll(true);
+  libraryRetry = setTimeout(connectLibraryEvents, LIBRARY_RETRY);
+}
+
+// A buffering proxy holds the stream open without delivering anything, and an open connection that
+// says nothing never fires onerror. Silence is what a stuck stream looks like, so watch for it: the
+// server's ping is a named event, so onmessage never sees it but this does.
+function watchLibraryStream() {
+  clearInterval(libraryWatchdog);
+  libraryHeard = Date.now();
+  libraryWatchdog = setInterval(() => {
+    if (Date.now() - libraryHeard < LIBRARY_SILENCE) return;
+    dropLibraryStream();
+  }, 5000);
+}
+
 function connectLibraryEvents() {
+  // A hidden tab has nothing to show and would hold one of the ~6 connections a browser allows per
+  // host on plain HTTP, stalling everything else. It reconnects and refetches when it's looked at.
+  if (document.hidden) return;
   if (typeof EventSource !== "function") return slowLibraryPoll(true);
   libraryEvents?.close();
   const stream = new EventSource("/api/events");
   libraryEvents = stream;
+  stream.addEventListener("ping", () => {
+    libraryHeard = Date.now();
+    slowLibraryPoll(false);
+  });
   stream.onmessage = (e) => {
+    libraryHeard = Date.now();
     let message;
     try { message = JSON.parse(e.data); } catch { return; }
     if (message.type !== "library_changed") return;
@@ -317,15 +357,19 @@ function connectLibraryEvents() {
     state.eventsVersion = message.version;
     refetchLibrarySoon();
   };
-  stream.onerror = () => {
-    stream.close();
-    libraryEvents = null;
-    state.eventsVersion = 0;          // whatever we rendered, we can't trust it after a gap
-    slowLibraryPoll(true);
-    clearTimeout(libraryRetry);
-    libraryRetry = setTimeout(connectLibraryEvents, LIBRARY_RETRY);
-  };
+  stream.onerror = dropLibraryStream;
+  watchLibraryStream();
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    closeLibraryStream();
+    slowLibraryPoll(false);
+    return;
+  }
+  connectLibraryEvents();
+  refreshLibrary();   // we were away: whatever is on screen may be out of date
+});
 
 async function refreshLibrary() {
   try {

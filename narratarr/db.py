@@ -272,7 +272,8 @@ def save_progress(user_id: int, book_id: int, position: float | None = None, dur
                 sets.append(f"{col}=?")
                 args.append(int(v) if col == "finished" else v)
         conn.execute(f"UPDATE progress SET {', '.join(sets)} WHERE user_id=? AND book_id=?", (*args, user_id, book_id))
-    events.bump()
+    # Finishing a book always shows; a position saved again ten seconds later doesn't need to.
+    events.bump(coalesce_seconds=0.0 if finished else events.PROGRESS_BUMP_SECONDS)
 
 
 def insert(book: dict) -> dict:
