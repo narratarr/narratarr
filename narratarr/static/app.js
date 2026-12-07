@@ -1453,7 +1453,7 @@ function openImport(folder = "") {
 // ---------------------------------------------------------------------------
 // Missing books: find the library entries whose files are gone from disk
 
-function openMissing() {
+function openMissing(books = null) {
   const scrim = $("#modal");
   scrim.hidden = false;
   scrim.innerHTML = `
@@ -1505,9 +1505,23 @@ function openMissing() {
   async function load() {
     try {
       const res = await api("/api/library/missing");
+      if (res.suspect) {
+        // This many gone at once smells like an unmounted drive, not deleted books — ask first.
+        close();  // modal() uses the same scrim; reopen with the results after it answers
+        const n = res.books.length;
+        const ok = await modal({
+          title: "Check your library drive?",
+          body: `${n} of ${res.checked} book${res.checked === 1 ? "" : "s"} came up missing. If your library is on a network drive, it may not be mounted. Cancel and check it, or continue if you removed them on purpose.`,
+          confirm: "Continue",
+        });
+        if (ok) openMissing(res.books);
+        else toast("Check cancelled. Make sure your library drive is mounted, then check again.", {});
+        return;
+      }
       render(res.books || []);
     } catch (e) {
       results.innerHTML = `<div class="state failed" style="margin-top:16px">${esc(e.message)}</div>`;
+      toast(e.message, { kind: "err" });
     }
   }
 
@@ -1539,7 +1553,8 @@ function openMissing() {
       spinBtn(btn, false);
     }
   };
-  load();
+  if (books) render(books);
+  else load();
 }
 
 // ---------------------------------------------------------------------------

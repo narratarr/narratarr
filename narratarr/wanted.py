@@ -573,19 +573,25 @@ async def sync_hardcover(transport=None, most: int = HARDCOVER_PER_SYNC) -> dict
         return {**counts, "checked": len(new), "more": more, "added_ids": added_ids}
 
 
+def catalog_for(book: dict) -> tuple[str, str]:
+    """The catalog a book can be looked for from, and its link there: its own, Audible by its ASIN,
+    or an Open Library search."""
+    if book["source"] in CATALOGS:
+        return book["source"], book["source_url"].split("#")[0]
+    if book.get("asin"):
+        return "audible", audible.book_url(book["asin"])
+    # A book from a release or your own files: Open Library stands in as its catalog.
+    return "openlibrary", "https://openlibrary.org/search?" + urlencode(
+        {"title": main_title(book["title"]), "author": first_author(book["author"])})
+
+
 def want_other_format(book: dict, status: str = "wanted") -> tuple[dict, bool]:
     """Add the other format of a library book to Wanted. Returns (that row, whether it's new)."""
     kind = "ebook" if kind_of(book) == "audiobook" else "audiobook"
     have = companion(book)
     if have:
         return have, False
-    if book["source"] in CATALOGS:
-        source, url = book["source"], book["source_url"].split("#")[0]
-    elif book.get("asin"):
-        source, url = "audible", audible.book_url(book["asin"])
-    else:  # a book from a release or your own files: Open Library stands in as its catalog
-        source, url = "openlibrary", "https://openlibrary.org/search?" + urlencode(
-            {"title": main_title(book["title"]), "author": first_author(book["author"])})
+    source, url = catalog_for(book)
     added = add_wanted({**book, "url": url, "length": book["length"] if kind_of(book) == kind else ""}, kind, source,
                        status)
     if added:
