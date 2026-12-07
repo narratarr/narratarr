@@ -586,6 +586,16 @@ def test_listing_requests(app, kid, people):
     assert err(app.get("/api/v1/requests", params={"limit": 1000}, headers=kid)) == "validation_error"
 
 
+def test_a_missing_book_reports_failed(app, kid):
+    """A book whose files are gone reads as failed to an app — the public statuses have no "missing"."""
+    db.insert({"source": "audible", "source_url": "https://x/dune", "title": "Dune",
+               "author": "Frank Herbert", "status": "missing", "path": "/gone"})
+    (item,) = app.get("/api/v1/requests", headers=kid).json()["items"]
+    assert item["status"] == "failed" and item["message"] == "Its files are gone from disk."
+    failed = app.get("/api/v1/requests", params={"status": "failed"}, headers=kid).json()["items"]
+    assert [i["id"] for i in failed] == [item["id"]]
+
+
 def test_cancelling(app, kid, people):
     admin_token = bearer(login(app, "desmond", "correct horse")["access_token"])
     mine = app.post("/api/v1/requests", json={"asin": "B002V1OF70"}, headers=kid).json()

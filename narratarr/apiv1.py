@@ -177,7 +177,7 @@ def public_status(status: str) -> str:
         return "wanted"
     if status in ("wanted", "failed"):
         return status
-    return "available" if status == "completed" else "downloading"
+    return "available" if status == "completed" else "failed" if status == "missing" else "downloading"
 
 
 def request_out(b: dict, names: dict[int, str]) -> dict:
@@ -197,6 +197,7 @@ def request_out(b: dict, names: dict[int, str]) -> dict:
         "stage": STAGES.get(b["status"]) if status == "downloading" else None,
         "progress": round(float(b.get("progress") or 0), 1) if status == "downloading" else None,
         "message": ("Waiting for an admin to approve it." if b["status"] == "requested"
+                    else "Its files are gone from disk." if b["status"] == "missing"
                     else b.get("error") if status == "failed" else b.get("search_note") if status == "wanted"
                     else b.get("detail")) or None,
         "requested_by": {"id": by, "username": names[by]} if by in names else None,
