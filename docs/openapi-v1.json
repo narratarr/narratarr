@@ -5,7 +5,7 @@
         "additionalProperties": false,
         "properties": {
           "api_key": {
-            "description": "The key for this install. Send it as X-API-Key.",
+            "description": "The new key for this install. Send it as X-API-Key. Shown once: only a hash is stored, so this response is the only copy.",
             "title": "Api Key",
             "type": "string"
           }
@@ -14,6 +14,21 @@
           "api_key"
         ],
         "title": "ApiKeyOut",
+        "type": "object"
+      },
+      "ApiKeyStatusOut": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "description": "Whether this install has an API key. The key itself cannot be read back; regenerate it to get a new one.",
+            "title": "Configured",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured"
+        ],
+        "title": "ApiKeyStatusOut",
         "type": "object"
       },
       "AppOut": {
@@ -1539,13 +1554,13 @@
             }
           },
           {
-            "description": "Which format to list: audiobook (the default, as before 0.7.0), ebook, or all.",
+            "description": "Which format to list: audiobook, ebook, or all (the default: every format the server knows about).",
             "in": "query",
             "name": "format",
             "required": false,
             "schema": {
               "default": "all",
-              "description": "Which format to list: audiobook (the default, as before 0.7.0), ebook, or all.",
+              "description": "Which format to list: audiobook, ebook, or all (the default: every format the server knows about).",
               "enum": [
                 "audiobook",
                 "ebook",
@@ -2940,14 +2955,14 @@
     },
     "/settings/api-key": {
       "get": {
-        "description": "Admin only: this key is as good as an admin's password, so a signed-in listener can't read it.",
+        "description": "Admin only. Only a hash of the key is stored, so there is nothing to read back: create one with\nthe regenerate endpoint and keep the value it returns.",
         "operationId": "read_api_key_settings_api_key_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiKeyOut"
+                  "$ref": "#/components/schemas/ApiKeyStatusOut"
                 }
               }
             },
@@ -3034,7 +3049,7 @@
             "description": "Bad Gateway"
           }
         },
-        "summary": "The API key for this install",
+        "summary": "Whether this install has an API key",
         "tags": [
           "Settings"
         ]

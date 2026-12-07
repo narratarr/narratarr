@@ -260,12 +260,12 @@ Replies `204`. This stops a download in progress and removes the request. Only t
 
 ## Reading the library
 
-Four read-only views of what Narratarr has. All of them take the API key, so a dashboard needs no
-login.
+Read-only views of what Narratarr has: six paths, including one per book. All of them take the API key,
+so a dashboard needs no login — that is the whole of what the key can do.
 
 | path | what it answers |
 | --- | --- |
-| `GET /library` | the books, newest first. `?status=`, `?format=`, `?limit=`, `?offset=` |
+| `GET /library` | the books, newest first. `?status=`, `?format=` (`audiobook`, `ebook` or `all`, the default), `?limit=`, `?offset=` |
 | `GET /library/summary` | every number a dashboard shows, in one call |
 | `GET /library/downloads` | just what is downloading, with progress and speed |
 | `GET /library/missing` | just what Narratarr is still looking for |
