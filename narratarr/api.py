@@ -11,6 +11,7 @@ import os
 import platform
 import re
 import shutil
+import threading
 import time
 import zipfile
 from contextlib import asynccontextmanager
@@ -395,6 +396,74 @@ async def library():
     return books
 
 
+_scan_lock = threading.Lock()
+MISSING_SCAN_SECONDS = 60  # how long a check waits on the library folder before it's called dead
+MASS_MISSING_MIN = 5  # this many missing at once asks the admin to confirm first: it may be a drive that isn't mounted
+
+
+def _check_library_root() -> None:
+    """Refuse a check when the library itself looks offline, so a dead mount can't end in every
+    book being called missing."""
+    root = Path(config.load().library_dir).expanduser()
+    if not root.is_dir() or not any(root.iterdir()):
+        raise HTTPException(409, f"Narratarr can't see your library folder ({root}): it's missing or "
+                                 "empty. If it's on a network drive, make sure it's mounted, then check again.")
+
+
+def _find_missing() -> dict:
+    """The scan itself, run off the event loop so a stuck network drive can't hang the server.
+    The thread takes the scan lock and holds it to the end, so even after the request gives up,
+    a hung drive can't let more checks pile up behind it."""
+    if not _scan_lock.acquire(blocking=False):
+        raise HTTPException(409, "A check is already running. Narratarr is still waiting for the "
+                                 "library folder to answer.")
+    try:
+        _check_library_root()
+        candidates = [b for b in db.list_books() if b.get("path") and b["status"] == "completed"]
+        missing = [b for b in candidates if _media_missing(b)]
+        return {"books": missing, "checked": len(candidates), "suspect": len(missing) >= MASS_MISSING_MIN}
+    finally:
+        _scan_lock.release()
+
+
+async def _confirmed_gone(book: dict) -> bool:
+    """Check the library is reachable, then that this book's files really are gone — off the
+    event loop, so a dead mount refuses the mark instead of hanging the server."""
+    def check() -> bool:
+        _check_library_root()
+        return _media_missing(book)
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(check), MISSING_SCAN_SECONDS)
+    except TimeoutError:
+        raise HTTPException(504, "Your library folder didn't answer in time. If it's on a network "
+                                 "drive, check the connection, then try again.")
+
+
+@app.get("/api/library/missing")
+async def library_missing(request: Request):
+    """Books whose files are gone from disk — moved or deleted behind Narratarr's back."""
+    if request.state.user["role"] != "admin":
+        raise HTTPException(403, "Only admins can check the library for missing books.")
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_find_missing), MISSING_SCAN_SECONDS)
+    except TimeoutError:
+        raise HTTPException(504, "Your library folder didn't answer in time. If it's on a network "
+                                 "drive, check the connection, then try again.")
+
+
+def _media_missing(book: dict) -> bool:
+    """A book's media is gone when the path it remembers no longer holds any audio or
+    ebook files — the whole folder, or every file in it, was moved or deleted."""
+    p = Path(book["path"]) if book.get("path") else None
+    if not p:
+        return False
+    if not p.exists():
+        return True
+    exts = set(media.AUDIO_TYPES) | set(ebooks.EBOOK_TYPES)
+    files = [p] if p.is_file() else (f for f in p.rglob("*") if f.is_file())
+    return not any(f.suffix.lower() in exts and not f.name.startswith("._") for f in files)
+
+
 @app.get("/api/library/ratings")
 async def library_ratings():
     """The rating pill for each library book that has one, from the cache only (PR #14, curator8888).
@@ -607,6 +676,45 @@ async def stop(book_id: int):
     return db.get(book_id)
 
 
+@app.post("/api/library/{book_id}/mark-missing")
+async def mark_missing(book_id: int, request: Request):
+    """Flag a book whose files are gone. The entry stays as a reminder of what the library
+    had, until the book is wanted again or removed — and it no longer counts as owned."""
+    if request.state.user["role"] != "admin":
+        raise HTTPException(403, "Only admins can mark books missing.")
+    book = _get_or_404(book_id)
+    if book["status"] != "completed" or not await _confirmed_gone(book):
+        raise HTTPException(409, "Only a book in your library whose files are gone can be marked missing.")
+    db.update(book_id, status="missing", speed=0, detail="", error="")
+    return db.get(book_id)
+
+
+@app.post("/api/library/{book_id}/mark-wanted")
+async def mark_wanted(book_id: int, request: Request):
+    """Put a book back on the Wanted list — for a book that went missing, so automatic
+    search (or a manual pick) finds a release for it again."""
+    if request.state.user["role"] != "admin":
+        raise HTTPException(403, "Only admins can mark books wanted.")
+    book = _get_or_404(book_id)
+    # Status first: a book that's still downloading is refused without its folder being touched,
+    # and its client_job_id stays put.
+    if book["status"] not in ("completed", "missing") or not await _confirmed_gone(book):
+        raise HTTPException(409, "Only a book whose files are gone can go back to Wanted.")
+    # Home it at a catalog so the automatic search picks it up — due_for_search only looks at
+    # catalog books, on purpose (a stopped Prowlarr or ABB download must not search itself again).
+    source, url = wanted.catalog_for(book)
+    url = wanted.url_for(url, wanted.kind_of(book))
+    if url != book["source_url"] and db.get_by_url(url):
+        raise HTTPException(409, f"{book['title']} is already in your library as another entry.")
+    db.update(
+        book_id, source=source, source_url=url, status="wanted", release_url="", protocol="",
+        download_url="", info_hash="", trackers=[], files=[], indexer="", release="",
+        found_by_search=0, error="", detail="", search_note="", path="", progress=0, speed=0,
+        client_job_id="", completed_at=None, import_mode="", last_searched=0,
+    )
+    return db.get(book_id)
+
+
 class BookEdit(BaseModel):
     title: str | None = None
     author: str | None = None
@@ -676,7 +784,7 @@ async def remove_book(book_id: int, request: Request, delete_files: bool = False
     book = _get_or_404(book_id)
     me = request.state.user
     if me["role"] != "admin":
-        if book.get("requested_by") != me["id"] or book["status"] == "completed":
+        if book.get("requested_by") != me["id"] or book["status"] in ("completed", "missing"):
             raise HTTPException(403, "You can remove the books you asked for, until they're in the library.")
         delete_files = False
     return await remove(book_id, delete_files)
@@ -1036,7 +1144,25 @@ async def import_books(body: ImportBooks):
         f = {**f, "title": item.title.strip() or f["title"], "author": item.author.strip() or f["author"]}
         # The player needs an audiobook in a folder of its own; an ebook is a single file anyway.
         mode = "copy" if body.mode == "inplace" and f["single_file"] and f["kind"] == "audiobook" else body.mode
-        if db.get_by_url(importer.url_for(Path(f["path"]))) or db.get_by_path(f["path"]):
+        existing = db.get_by_url(importer.url_for(Path(f["path"]))) or db.get_by_path(f["path"])
+        if existing and existing["status"] == "missing":
+            if mode == "inplace" and existing["path"] == f["path"]:
+                # The same files are back where the entry remembered them: bring the book back.
+                db.update(existing["id"], status="completed", progress=100, completed_at=time.time(),
+                          detail="", error="")
+                added.append(db.get(existing["id"]))
+            else:
+                # Files somewhere else, or a copy still to be made: the entry gets the new file's
+                # facts but keeps its metadata, so a re-import can't pass a different book off as it.
+                fresh = importer.as_book(f, mode, "completed" if mode == "inplace" else "queued")
+                db.update(existing["id"], source="local", source_url=fresh["source_url"],
+                          import_mode=fresh["import_mode"], status=fresh["status"],
+                          format=fresh["format"], size=fresh["size"], path=fresh.get("path", ""),
+                          progress=fresh.get("progress", 0), completed_at=fresh.get("completed_at"),
+                          files=[], detail="", error="")
+                added.append(db.get(existing["id"]))
+            continue
+        if existing:
             continue
         added.append(db.insert(importer.as_book(f, mode, "completed" if mode == "inplace" else "queued")))
     if any(b["status"] == "queued" for b in added):
