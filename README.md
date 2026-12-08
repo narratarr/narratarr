@@ -567,6 +567,8 @@ Narratarr checks GitHub once a day and shows an **Update** badge in the sidebar 
 
 <br>
 
+Release selection: [format filters, recording hints and duplicate evidence](docs/release-selection.md).
+
 ## 🛠️ Development
 
 ```bash
@@ -574,6 +576,7 @@ git clone https://github.com/narratarr/narratarr && cd narratarr
 uv sync
 uv run narratarr --port 8484      # the UI reloads its files on refresh; no build step
 uv run pytest                     # ffmpeg enables the chapter tests
+node --test tests/js/*.test.mjs    # release-picker helpers and rendering (Node 20+)
 ```
 
 ```

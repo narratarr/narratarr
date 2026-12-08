@@ -28,3 +28,34 @@ test('numeric sorts put unknown values last and preserve the source list', () =>
   assert.ok(sizeValue('1.1 GB') > sizeValue('900 MB'));
   assert.equal(sizeValue(''), null);
 });
+
+// Exercise the actual app renderer without booting unrelated account/player UI.
+const { runInNewContext } = await import('node:vm');
+const app = await readFile(new URL('../../narratarr/static/app.js', import.meta.url), 'utf8');
+const renderer = app.slice(app.indexOf('function releasesHTML('), app.indexOf('async function showReleases('));
+const escape = v => String(v ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const render = (items, filters = {}, ebook = false) => runInNewContext(renderer + '\nreleasesHTML(res)', {
+  res:{items,auto_match:85}, state:{drawer:{releaseFilters:filters}}, selectReleases,
+  releaseSource:r=>r.indexer||r.source||'Unknown', isEbook:()=>ebook, drawerBook:()=>({}),
+  sourceInfo:()=>({label:'Indexer'}), releaseBitrate:r=>r.bitrate||'', I:{alert:''}, esc:escape,
+});
+test('renderer escapes release evidence and retains filtered Grab identity', () => {
+  const items = rows.map(r=>({...r,source:'prowlarr',usable:true}));
+  items[1].release='<img src=x onerror=alert(1)>';
+  items[1].indexer='A"/><script>bad()</script>';
+  items[1].release_analysis={edition:'unknown',automatic_ok:false,reasons:['<bad>'],indicators:[{label:'<tag>',evidence:'"unsafe"'}],narrators:['<name>']};
+  const html = render(items,{format:'M4B',sort:'size'});
+  assert.match(html,/data-grab="1"/);
+  assert.doesNotMatch(html,/<script>|<img src=x|<bad>|<name>|<tag>/);
+  assert.match(html,/1 of 4 releases shown/);
+  assert.match(html,/Title match/);
+  assert.match(html,/Automatic search skips/);
+  assert.match(html,/&lt;img/);
+});
+test('renderer shows empty/reset states and ebook formats', () => {
+  assert.match(render(rows,{format:'FLAC'}),/No releases match these filters/);
+  assert.match(render([],{}),/Nothing on your indexers/);
+  const html=render(rows,{},true);
+  assert.match(html,/value="EPUB"/);
+  assert.doesNotMatch(html,/Edition unknown/);
+});
