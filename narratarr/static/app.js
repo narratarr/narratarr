@@ -1,6 +1,6 @@
 // Narratarr web UI — no build step, just modules.
 
-import { $, $$, esc, I, api, hue, coverHTML, firstAuthor, fmtBytes, fmtTime, fmtLeft, ago, toast } from "./util.js";
+import { $, $$, esc, I, api, hue, coverHTML, firstAuthor, fmtBytes, fmtTime, fmtLeft, ago, toast, isCoverSrc } from "./util.js";
 import { player } from "./player.js";
 import { openAbsGuide } from "./guide.js";
 import { reader } from "./reader.js";
@@ -627,7 +627,7 @@ function Discover(root) {
   // Browsing (not searching or filtering): the first good-looking book gets the spotlight.
   function spotlightItem(items) {
     if (d.q || d.lang || d.fmt || d.sort || d.error || items.length < 6) return null;
-    return items.slice(0, 4).find((i) => /^https:\/\//.test(i.cover_url || "")) || items[0];
+    return items.slice(0, 4).find((i) => isCoverSrc(i.cover_url)) || items[0];
   }
 
   function renderItems() {
@@ -714,7 +714,7 @@ function Discover(root) {
     if (!sugg.length || document.activeElement !== input) return hideSuggest();
     box.innerHTML = `<div class="label">Did you mean</div>` + sugg.map((sg, i) => `
       <button type="button" role="option" class="${i === hi ? "on" : ""}" data-s="${i}">
-        ${/^https:\/\//.test(sg.cover_url) ? `<img src="${esc(sg.cover_url)}" alt="" referrerpolicy="no-referrer">` : '<span class="ph"></span>'}
+        ${isCoverSrc(sg.cover_url) ? `<img src="${esc(sg.cover_url)}" alt="" referrerpolicy="no-referrer">` : '<span class="ph"></span>'}
         <span style="min-width:0"><b>${esc(sg.title)}</b><small>${esc(sg.author)}</small></span>
       </button>`).join("");
     box.hidden = false;
@@ -4614,7 +4614,7 @@ function drawerHTML(b, loading) {
 function paintDrawer(b, loading) {
   drawer.innerHTML = drawerHTML(b, loading);
   const bg = $(".backdrop div", drawer);
-  if (/^https?:\/\//.test(b.cover_url || "")) bg.style.backgroundImage = `url(${JSON.stringify(b.cover_url)})`;
+  if (isCoverSrc(b.cover_url)) bg.style.backgroundImage = `url(${JSON.stringify(b.cover_url)})`;
   else bg.style.background = `hsl(${hue(b.title + b.author)} 60% 40%)`;
   if (!loading) updateDrawerLive();
   if (!loading && $("#drawer-audio", drawer)) showAudioDetails(b);

@@ -61,6 +61,12 @@ export function hue(str) {
   return h % 360;
 }
 
+// A cover can be the source's own address, a cover Narratarr saved (/api/library/…), or a cover
+// Narratarr proxies so the reader's browser never contacts the indexer (issue #24, /api/image?…).
+// The last two are same-origin relative paths, so anything that decides whether a cover can be
+// shown has to accept them as well as http(s).
+export const isCoverSrc = (u) => /^(https?:\/\/|\/api\/)/.test(String(u ?? ""));
+
 export function coverHTML(b, cls = "") {
   const h = hue(b.title + b.author);
   // Downloaded books use the cover saved next to the audio; everything else uses the source's image.
@@ -68,7 +74,7 @@ export function coverHTML(b, cls = "") {
   // Book covers are taller than audiobook squares: show the whole cover, standing on a blur of itself.
   const book = b.kind === "ebook" || b.source === "openlibrary";
   const tag = (extra) => `<img ${extra} src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.classList.add('loaded')" onerror="this.remove()">`;
-  const img = /^(https?:\/\/|\/api\/)/.test(src) ? (book ? tag('class="blur" aria-hidden="true"') : "") + tag("") : "";
+  const img = isCoverSrc(src) ? (book ? tag('class="blur" aria-hidden="true"') : "") + tag("") : "";
   return `<div class="cover ${book ? "book" : ""} ${cls}" style="--h:${h}"><div class="faux"><small>${esc(firstAuthor(b.author))}</small><b>${esc(b.title)}</b></div>${img}</div>`;
 }
 

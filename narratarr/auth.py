@@ -24,8 +24,10 @@ log = logging.getLogger("narratarr.auth")
 
 COOKIE = "narratarr_session"
 PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "true-client-ip")
-# Paths anyone may use. Everything else under /api/ needs a signed-in user.
-OPEN = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup"}
+# Paths anyone may use. Everything else under /api/ needs a signed-in user. /api/image is here
+# because its own signature is the authorisation: it only fetches a URL Narratarr rewrote, and
+# requiring a cookie would break every app signed in with an access token (issue #24).
+OPEN = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/image"}
 # Paths only admins may use (any method), and admin-only method/path pairs.
 ADMIN_PREFIXES = ("/api/users", "/api/settings/", "/api/audiobookshelf", "/api/import", "/api/updates/apply", "/api/tidy",
                   "/api/download-clients", "/api/indexers", "/api/routing", "/api/hardcover")
