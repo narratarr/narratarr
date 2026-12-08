@@ -268,7 +268,9 @@ async def search_and_grab(book: dict, hold: bool = False) -> dict | None:
     if not pick:
         close = [f for f in found if f["match"] >= AUTO_MATCH]
         note = (
-            "Found matches, but none your download clients can fetch." if close
+            "Found title matches, but their recording details need review. Pick a release to check them."
+            if close and all(not f.get("release_analysis", {}).get("automatic_ok", True) for f in close)
+            else "Found matches, but none your download clients can fetch." if close
             else f"Nothing that matches yet ({len(found)} near misses)." if found else "Nothing found yet."
         )
         if not found and kind_of(book) == "ebook" and (s := config.load()).prowlarr_url and s.prowlarr_api_key:

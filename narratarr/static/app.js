@@ -4356,9 +4356,9 @@ function releasesHTML(res) {
   return `<div class="releases">
     <h4>Releases</h4>
     <div class="release-controls">
-      <label>File format<select data-rel-control="format">${options([["", "All formats"], ...formats.map(f => [f, f]), ["OTHER", "Other"], ["UNKNOWN", "Unknown"]], filters.format)}</select></label>
-      <label>Source<select data-rel-control="indexer">${options([["", "All sources"], ...[...new Set(res.items.map(releaseSource))].sort().map(v => [v, v])], filters.indexer)}</select></label>
-      <label>Sort by<select data-rel-control="sort">${options([["", "Relevance"], ["match", "Title match"], ["seeders", "Seeders (most first)"], ["size", "Size (largest first)"], ["bitrate", "Bitrate (highest first)"]], filters.sort)}</select></label>
+      <label>File format<select class="select" data-rel-control="format">${options([["", "All formats"], ...formats.map(f => [f, f]), ["OTHER", "Other"], ["UNKNOWN", "Unknown"]], filters.format)}</select></label>
+      <label>Source<select class="select" data-rel-control="indexer">${options([["", "All sources"], ...[...new Set(res.items.map(releaseSource))].sort().map(v => [v, v])], filters.indexer)}</select></label>
+      <label>Sort by<select class="select" data-rel-control="sort">${options([["", "Relevance"], ["match", "Title match"], ["seeders", "Seeders (most first)"], ["size", "Size (largest first)"], ["bitrate", "Bitrate (highest first)"]], filters.sort)}</select></label>
       <button class="btn sm" data-rel-reset>Reset</button>
     </div>
     <p class="muted" role="status">${shown.length} of ${res.items.length} releases shown</p>
