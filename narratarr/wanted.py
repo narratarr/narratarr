@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 
 from rapidfuzz import fuzz
 
-from . import audible, config, db, downloaders, ebooks, languages, notify
+from . import audible, config, db, downloaders, ebooks, languages, notify, release_analysis
 from .search import clean_title, normalize
 from .sources import CATALOGS, ProwlarrError, TorznabError, ebook_indexers, ebook_torznab, get_source
 
@@ -138,7 +138,8 @@ def _preference(item: dict, kind: str = "audiobook") -> tuple:
     favorite = (item.get("format") or "").upper() == ("EPUB" if kind == "ebook" else "M4B")
     seeders = item.get("seeders")
     alive = 1 if seeders is None or seeders > 0 else 0
-    return (item["match"] >= 95, alive, free, favorite, seeders if seeders is not None else 50)
+    return (item.get("release_analysis", {}).get("automatic_ok", True), item["match"] >= 95, alive,
+            item["match"], free, favorite, seeders if seeders is not None else 50)
 
 
 async def find_releases(book: dict) -> list[dict]:
@@ -169,6 +170,7 @@ async def find_releases(book: dict) -> list[dict]:
                 continue  # an indexer filed it under the wrong category
             item["match"] = match(book, item)
             item["usable"] = usable(item, s)
+            item["release_analysis"] = release_analysis.analyze(book, item)
             # What language it's in, from the source or the release name (the book's own words don't count).
             item["language"] = languages.name(item.get("language")) or languages.detect(
                 item.get("release") or item.get("title") or "", ignore=f"{book['title']} {book['author']}")
@@ -178,6 +180,7 @@ async def find_releases(book: dict) -> list[dict]:
     if not found and errors:
         raise ProwlarrError(errors[0])
     found.sort(key=lambda i: (i["usable"], i["language_ok"], *_preference(i, kind)), reverse=True)
+    release_analysis.annotate_duplicates(found)
     return found
 
 
@@ -212,7 +215,8 @@ def best(found: list[dict], skip: list[str] | set[str] | tuple = (), skip_hashes
     for item in found:
         if item["url"] in skip or (skip_hashes and info_hash_of(item) in skip_hashes):
             continue
-        if item["usable"] and item.get("language_ok", True) and item["match"] >= AUTO_MATCH and item.get("seeders") != 0:
+        if (item["usable"] and item.get("language_ok", True) and item["match"] >= AUTO_MATCH
+                and item.get("seeders") != 0 and item.get("release_analysis", {}).get("automatic_ok", True)):
             return item
     return None
 

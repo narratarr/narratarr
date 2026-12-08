@@ -4,6 +4,7 @@ import { $, $$, esc, I, api, hue, coverHTML, firstAuthor, fmtBytes, fmtTime, fmt
 import { player } from "./player.js";
 import { openAbsGuide } from "./guide.js";
 import { reader } from "./reader.js";
+import { selectReleases, releaseSource } from "./release-picker.js";
 
 
 // Narratarr's community: help, ideas and release news.
@@ -4348,9 +4349,21 @@ function releasesHTML(res) {
       : "Nothing on your indexers or LibriVox looks like this book yet."}</p></div>`;
   }
   const label = (r) => r.source === "prowlarr" || r.source === "torznab" ? r.indexer || sourceInfo(r.source).label : sourceInfo(r.source).label;
+  const filters = state.drawer?.releaseFilters || {};
+  const shown = selectReleases(res.items, filters);
+  const options = (values, selected) => values.map(([value, text]) => `<option value="${esc(value)}" ${value === (selected || "") ? "selected" : ""}>${esc(text)}</option>`).join("");
+  const formats = isEbook(drawerBook()) ? ["EPUB", "PDF", "AZW3", "MOBI"] : ["M4B", "M4A", "MP3", "FLAC"];
   return `<div class="releases">
-    <h4>Releases <small>${res.items.length} found · best matches first</small></h4>
-    ${res.items.map((r, i) => {
+    <h4>Releases</h4>
+    <div class="release-controls">
+      <label>File format<select data-rel-control="format">${options([["", "All formats"], ...formats.map(f => [f, f]), ["OTHER", "Other"], ["UNKNOWN", "Unknown"]], filters.format)}</select></label>
+      <label>Source<select data-rel-control="indexer">${options([["", "All sources"], ...[...new Set(res.items.map(releaseSource))].sort().map(v => [v, v])], filters.indexer)}</select></label>
+      <label>Sort by<select data-rel-control="sort">${options([["", "Relevance"], ["match", "Title match"], ["seeders", "Seeders (most first)"], ["size", "Size (largest first)"], ["bitrate", "Bitrate (highest first)"]], filters.sort)}</select></label>
+      <button class="btn sm" data-rel-reset>Reset</button>
+    </div>
+    <p class="muted" role="status">${shown.length} of ${res.items.length} releases shown</p>
+    ${!shown.length ? '<p class="muted">No releases match these filters. Reset to see all results.</p>' : ""}
+    ${shown.map(({item: r, index: i}) => {
       const quality = r.match >= res.auto_match ? "good" : r.match >= 75 ? "ok" : "weak";
       const facts = [label(r), r.protocol === "usenet" ? "Usenet" : r.protocol === "torrent" ? "Torrent" : "Direct",
         r.format, releaseBitrate(r), r.size, r.language, r.seeders != null ? `${r.seeders} seeder${r.seeders === 1 ? "" : "s"}` : "", r.posted].filter(Boolean);
@@ -4358,11 +4371,21 @@ function releasesHTML(res) {
       // purpose, but marked, so nobody picks it again by accident. Automatic picking skips both.
       const flag = r.failed ? `<span class="rel-flag bad" title="${esc(r.failed)}">${I.alert}Failed before</span>`
         : r.turned_down ? `<span class="rel-flag" title="Turned down for this book. Automatic search won’t pick it again.">Turned down</span>` : "";
+      const analysis = r.release_analysis;
+      const indicators = analysis?.indicators?.map(a => `<span title="${esc(a.evidence)}">${esc(a.label)}</span>`) || [];
+      if (analysis && !isEbook(drawerBook())) {
+        if (analysis.edition === "unknown") indicators.unshift("Edition unknown");
+        if (analysis.narrators?.length) indicators.unshift(`Narrator: ${esc(analysis.narrators.join(", "))}`);
+      }
+      if (r.duplicate) indicators.push(`<span title="${r.duplicate.kind === "hash" ? "Matching torrent info hash; recording edition remains unverified." : "Similar title match, format and displayed size; content has not been verified."}">${r.duplicate.kind === "hash" ? "Same torrent" : "Possible duplicate"} #${esc(r.duplicate.group.split("-").pop())} · ${r.duplicate.count} results</span>`);
+      const manual = analysis?.automatic_ok === false
+        ? `<small class="rel-review" title="${esc(analysis.reasons.join("; "))}">Check recording: ${esc(analysis.reasons.join(" · "))}. Automatic search skips this release.</small>` : "";
       const dim = r.failed || r.turned_down ? "spent" : r.language_ok === false ? "other-lang" : "";
       return `<div class="rel ${dim}" ${r.language_ok === false && !dim.includes("spent") ? 'title="Not in your languages: automatic search skips it, but you can still grab it"' : ""}>
         <div class="rel-main"><b title="${esc(r.release || r.title)}">${esc(r.release || r.title)}</b>
-          <small>${flag}${facts.map(esc).join(" · ")}</small></div>
-        <span class="match ${quality}" title="How closely it matches the title and author">${r.match}%</span>
+          <small>${flag}${facts.map(esc).join(" · ")}</small>
+          ${indicators.length ? `<small class="rel-indicators">${indicators.join(" · ")}</small>` : ""}${manual}</div>
+        <span class="match ${quality}" title="Title and author similarity; recording edition is evaluated separately">${r.match}%<small>Title match</small></span>
         <button class="btn sm" data-grab="${i}" ${r.usable ? "" : `disabled title="Set up a download client for ${r.protocol === "usenet" ? "Usenet" : "torrents"} first"`}>Grab</button>
       </div>`;
     }).join("")}
@@ -4378,7 +4401,17 @@ async function showReleases(lib) {
     const res = await api(`/api/library/${lib.id}/releases`);
     if (state.drawer?.bookId !== lib.id && drawerBook()?.id !== lib.id) return;
     state.drawer.releases = res.items;
+    state.drawer.releaseResponse = res;
+    state.drawer.releaseFilters = {};
     box.innerHTML = releasesHTML(res);
+    box.onchange = (event) => {
+      const control = event.target.closest("[data-rel-control]");
+      if (!control || !state.drawer?.releaseResponse) return;
+      const key = control.dataset.relControl;
+      state.drawer.releaseFilters[key] = control.value;
+      box.innerHTML = releasesHTML(state.drawer.releaseResponse);
+      $(`[data-rel-control="${key}"]`, box)?.focus({preventScroll: true});
+    };
   } catch (e) {
     box.innerHTML = `<div class="releases"><h4>Releases</h4><div class="state failed">${esc(e.message)}</div></div>`;
   }
@@ -4689,6 +4722,12 @@ drawer.onclick = async (e) => {
     const p = $(".about p", drawer);
     p.classList.remove("clamped");
     e.target.remove();
+    return;
+  }
+  if (e.target.closest("[data-rel-reset]") && state.drawer?.releaseResponse) {
+    state.drawer.releaseFilters = {};
+    $("#drawer-releases").innerHTML = releasesHTML(state.drawer.releaseResponse);
+    $("[data-rel-control]", drawer)?.focus({preventScroll: true});
     return;
   }
   const grabBtn = e.target.closest("[data-grab]");

@@ -21,7 +21,8 @@ test('format filtering preserves the original grab index after sorting', () => {
 test('numeric sorts put unknown values last and preserve the source list', () => {
   for (const sort of ['size','bitrate','seeders','match']) {
     const selected = selectReleases(rows,{sort});
-    assert.equal(selected.at(-1).item.url, sort==='match' ? 'opus' : 'unknown');
+    const missing = sort === 'bitrate' ? ['unknown','opus'] : sort === 'match' ? ['opus'] : ['unknown'];
+    assert.deepEqual(selected.slice(-missing.length).map(x=>x.item.url), missing);
   }
   assert.deepEqual(rows.map(x=>x.url), ['mp3','m4b','unknown','opus']);
   assert.ok(sizeValue('1.1 GB') > sizeValue('900 MB'));

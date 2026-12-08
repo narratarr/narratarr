@@ -1,0 +1,124 @@
+"""Conservative hints from listing metadata, never a claim about downloaded audio.
+
+Keep title similarity, recording suitability and duplicate evidence separate.
+Nothing here fetches details, changes a listing's identity, or discards sources.
+"""
+from __future__ import annotations
+
+import base64
+import re
+from collections import defaultdict
+from urllib.parse import parse_qs, urlparse
+
+from .search import normalize
+
+# Tags are read outside the book's own title/author, just as languages are.
+_RULES = (
+    ("adaptation", r"\b(?:radio[ ._-]+drama|dramati[sz]ed(?:[ ._-]+adaptation)?|audio[ ._-]+drama|graphic[ ._-]+audio)\b", "Adaptation indicated", True),
+    ("full_cast", r"\bfull[ ._-]+cast\b", "Full cast indicated", True),
+    ("abridged", r"\babridged\b", "Abridged indicated", True),
+    ("unabridged", r"\bunabridged\b", "Unabridged indicated", False),
+    ("sequel", r"\bsequels?\b", "Sequel content indicated", True),
+    ("collection", r"\b(?:omnibus|box[ ._-]*set|collection|books?\s+\d+\s*[-–&]\s*\d+|trilog(?:y|ie))\b", "Collection indicated", True),
+    ("partial", r"\b(?:sample|preview|incomplete)\b", "Partial content indicated", True),
+    ("possible_partial", r"\b(?:cd|disc)\s*\d+\b", "Disc number: completeness unknown", False),
+    ("archive", r"\.(?:7z(?:\.\d+)?|part\d+\.rar|rar)\b", "Archive in subject", False),
+    ("recovery", r"\.par2\b", "Recovery file in subject", False),
+)
+
+
+def _without_work(text: str, book: dict) -> str:
+    for value in (book.get("title"), book.get("author")):
+        if value:
+            # Preserve phrase boundaries and accept scene-style separators.
+            pattern = r"[\W_]+".join(re.escape(w) for w in re.findall(r"\w+", value))
+            if pattern:
+                text = re.sub(r"(?<!\w)" + pattern + r"(?!\w)", " ", text, flags=re.I)
+    return text
+
+
+def _tags(text: str) -> set[str]:
+    tags = {code for code, pattern, _, _ in _RULES if re.search(pattern, text, re.I)}
+    # "Sprawl Trilogy 01 - Neuromancer" names one volume, not a trilogy payload.
+    if "collection" in tags and re.search(r"\btrilog(?:y|ie)\s+0*\d+\s*[-.:]", text, re.I):
+        without_series = re.sub(r"\btrilog(?:y|ie)\s+0*\d+\s*[-.:]", "", text, flags=re.I)
+        if not re.search(_RULES[5][1], without_series, re.I):
+            tags.remove("collection")
+    return tags
+
+
+def _narrators(item: dict, raw: str) -> list[str]:
+    names = item.get("narrators") or []
+    if isinstance(names, list) and names:
+        return [n.strip() for n in names if isinstance(n, str) and n.strip()]
+    # Never guess from an author field or a bare name. Stop at edition/format delimiters.
+    match = re.search(r"\b(?:read(?:\s+aloud)?\s+by|narrated\s+by|narrator\s*:)\s*([^\[\]()\n]+)", raw, re.I)
+    if not match:
+        return []
+    name = re.split(r"\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac)\b", match[1], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+    return [name] if name else []
+
+
+def analyze(book: dict, item: dict) -> dict:
+    raw = item.get("release") or item.get("title") or ""
+    result = {"edition": "unknown", "narrators": [], "indicators": [], "automatic_ok": True, "reasons": []}
+    if book.get("kind") == "ebook":
+        return result
+    found = _tags(_without_work(raw, book))
+    requested = _tags(book.get("title") or "")
+    result["narrators"] = _narrators(item, raw)
+    for code, _, label, conflicts in _RULES:
+        if code not in found:
+            continue
+        evidence = "Release name"
+        result["indicators"].append({"code": code, "label": label, "evidence": evidence})
+        if code in ("abridged", "unabridged"):
+            result["edition"] = code
+        if conflicts and code not in requested:
+            result["reasons"].append(label)
+    wanted = book.get("narrators") or []
+    have = result["narrators"]
+    if isinstance(wanted, list) and wanted and have:
+        if {normalize(n) for n in wanted} != {normalize(n) for n in have}:
+            result["reasons"].append("Different narrator indicated")
+            result["indicators"].append({"code": "narrator_conflict", "label": "Different narrator indicated", "evidence": "Catalog narrators compared with release narrator names"})
+    result["automatic_ok"] = not result["reasons"]
+    return result
+
+
+def _hash(item: dict) -> str:
+    if item.get("protocol") == "usenet":
+        return ""
+    value = str(item.get("info_hash") or "").strip()
+    if not value and str(item.get("url") or "").startswith("magnet:"):
+        for xt in parse_qs(urlparse(item["url"]).query).get("xt", []):
+            if xt.lower().startswith("urn:btih:"):
+                value = xt[9:]
+                break
+    if re.fullmatch(r"[a-fA-F0-9]{40}", value):
+        return value.lower()
+    if re.fullmatch(r"[a-zA-Z2-7]{32}", value):
+        return base64.b32decode(value.upper()).hex()
+    return ""
+
+
+def annotate_duplicates(items: list[dict]) -> None:
+    """Annotate, don't merge: a source may have different routing/availability.
+
+    Rounded sizes only support a *possible* duplicate, together with a strong
+    title/author match and the same known format. Hashes prove a shared torrent
+    payload, not which narrator/edition that payload contains.
+    """
+    hashes, fingerprints = defaultdict(list), defaultdict(list)
+    for item in items:
+        item.pop("duplicate", None)
+        if value := _hash(item):
+            hashes[value].append(item)
+        fmt, size = (item.get("format") or "").upper(), item.get("size") or ""
+        if fmt and size and item.get("match", 0) >= 95:
+            fingerprints[(fmt, size, item.get("protocol") or "")].append(item)
+    for groups, kind in ((fingerprints, "possible"), (hashes, "hash")):
+        for number, group in enumerate(groups.values(), 1):
+            if len(group) > 1:
+                for item in group:
+                    item["duplicate"] = {"kind": kind, "group": f"{kind}-{number}", "count": len(group)}

@@ -918,7 +918,7 @@ async def releases(book_id: int):
     for item in found:  # so nobody picks a release that already failed for this book without knowing
         item["failed"] = wanted.failed_release(book, item) or ""
         item["turned_down"] = item["url"] in turned_down
-    return {"items": found[:60], "auto_match": wanted.AUTO_MATCH}
+    return {"items": found, "auto_match": wanted.AUTO_MATCH}
 
 
 class Grab(BaseModel):
