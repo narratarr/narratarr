@@ -153,3 +153,48 @@ def test_api_filters_can_reach_results_after_sixty(releases):
     assert response.status_code == 200
     assert len(response.json()["items"]) == 66
     assert any(r["format"] == "M4B" for r in response.json()["items"])
+
+
+async def test_complete_user_example_keeps_all_forty_choices(releases):
+    import json
+    import re
+    from pathlib import Path
+    from narratarr.sources.prowlarr import tidy_title
+    rows = json.loads((Path(__file__).parent / 'fixtures/neuromancer_releases.json').read_text())
+    for i, row in enumerate(rows):
+        fmt = re.search(r'\b(M4B|MP3|FLAC)\b', row['release'], re.I)
+        releases.append(Details(url=f'https://example.org/release/{i}', title=tidy_title(row['release']),
+                                protocol='usenet' if row['indexer']=='DS' else 'torrent',
+                                format=fmt[0].upper() if fmt else '', **row))
+    found = await wanted.find_releases(BOOK)
+    assert len(found) == 40
+    for row in found:
+        if any(word in row['release'].lower() for word in ('radio drama','sequels','trilogie')):
+            assert not row['release_analysis']['automatic_ok']
+    assert any(row.get('duplicate', {}).get('kind') == 'possible' for row in found)
+    assert wanted.best(found)['format'] == 'M4B'
+
+
+async def test_conflict_only_search_explains_recording_review_instead_of_client_failure(releases):
+    releases.append(Details(url='drama', title='Neuromancer', release='Neuromancer - William Gibson BBC Radio Drama', protocol='torrent', seeders=10))
+    book = db.insert({**BOOK, 'source':'audible', 'source_url':'https://example.org/book', 'status':'wanted'})
+    assert await wanted.search_and_grab(book) is None
+    assert 'recording' in db.get(book['id'])['search_note'].lower()
+    assert 'download clients' not in db.get(book['id'])['search_note'].lower()
+
+
+def test_base32_and_hex_magnets_confirm_only_the_same_torrent_payload():
+    import base64
+    from narratarr.release_analysis import annotate_duplicates
+    h = 'ab' * 20
+    b32 = base64.b32encode(bytes.fromhex(h)).decode()
+    rows = [dict(protocol='torrent', url=f'magnet:?xt=urn:btih:{b32}'), dict(protocol='torrent',info_hash=h)]
+    annotate_duplicates(rows)
+    assert rows[0]['duplicate']['kind'] == rows[1]['duplicate']['kind'] == 'hash'
+
+
+def test_matching_work_words_do_not_trigger_cross_protocol_size_deduplication():
+    from narratarr.release_analysis import annotate_duplicates
+    rows = [dict(title='Neuromancer', format='MP3', size='500 MB', match=100,protocol=p) for p in ('torrent','usenet')]
+    annotate_duplicates(rows)
+    assert all(not row.get('duplicate') for row in rows)
