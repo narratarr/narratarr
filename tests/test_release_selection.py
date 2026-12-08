@@ -1,0 +1,155 @@
+"""Recording suitability is separate from a title match; no media or real indexers."""
+import pytest
+from fastapi.testclient import TestClient
+
+from narratarr import api, config, db, wanted
+from narratarr.sources.base import Details, Page
+
+BOOK = {"title": "Neuromancer", "author": "William Gibson", "kind": "audiobook"}
+
+
+def analyze(release, book=None, **fields):
+    from narratarr.release_analysis import analyze
+    return analyze(book or BOOK, {"title": release, "release": release, **fields})
+
+
+def codes(result):
+    return {i["code"] for i in result["indicators"]}
+
+
+def test_missing_edition_is_unknown_and_not_a_penalty():
+    result = analyze("Neuromancer by William Gibson [M4B]")
+    assert result["edition"] == "unknown"
+    assert result["automatic_ok"] is True
+    assert result["narrators"] == []
+
+
+@pytest.mark.parametrize("suffix,code", [
+    ("BBC Radio Drama", "adaptation"), ("Dramatized Adaptation", "adaptation"),
+    ("Full Cast", "full_cast"), ("Abridged", "abridged"),
+    ("Sequels - Count Zero", "sequel"), ("Trilogie", "collection"),
+    ("Books 1-3", "collection"), ("Sample", "partial"),
+])
+def test_explicit_conflicts_require_a_person(suffix, code):
+    result = analyze(f"William Gibson - Neuromancer [{suffix}]")
+    assert code in codes(result)
+    assert result["automatic_ok"] is False
+    assert result["reasons"]
+
+
+@pytest.mark.parametrize("name,code", [
+    ('[01/14] "William.Gibson.Neuromancer.1984.Audiobook.7z.001"', "archive"),
+    ('(01/16) "William Gibson - Neuromancer 1 - Neuromancer.par2"', "recovery"),
+    ("William Gibson - Neuromancer CD1 (2003) MP3", "possible_partial"),
+])
+def test_subject_warnings_do_not_claim_a_bad_payload(name, code):
+    result = analyze(name)
+    assert code in codes(result)
+    assert result["automatic_ok"] is True
+
+
+def test_numbered_book_in_a_series_is_not_a_collection():
+    result = analyze('William Gibson - Sprawl Trilogy 01 - Neuromancer (2021) [MP3]')
+    assert "collection" not in codes(result)
+    assert result["automatic_ok"] is True
+
+
+@pytest.mark.parametrize("title", ["The Sample", "Radio Drama", "The Collection", "Abridged"])
+def test_book_title_words_do_not_become_release_tags(title):
+    result = analyze(f"{title} - William Gibson [MP3]", book={**BOOK, "title": title})
+    assert result["automatic_ok"] is True
+
+
+def test_requested_adaptation_is_allowed_and_unabridged_is_not_abridged():
+    result = analyze("Neuromancer - William Gibson BBC Radio Drama", book={**BOOK, "title": "Neuromancer: BBC Radio Drama"})
+    assert result["automatic_ok"] is True
+    result = analyze("Neuromancer - William Gibson [Unabridged]")
+    assert result["edition"] == "unabridged"
+    assert "abridged" not in codes(result)
+
+
+def test_narrator_is_only_extracted_from_explicit_evidence():
+    result = analyze("Neuromancer read by William Gibson - William Gibson [MP3]")
+    assert result["narrators"] == ["William Gibson"]
+    assert analyze("Neuromancer - William Gibson")['narrators'] == []
+    assert analyze("Neuromancer [MP3]", narrators=["Robertson Dean"])["narrators"] == ["Robertson Dean"]
+
+
+def test_known_narrator_conflict_is_manual_but_unknown_is_not_penalized():
+    book = {**BOOK, "narrators": ["Robertson Dean"]}
+    assert analyze("Neuromancer read by William Gibson [MP3]", book=book)["automatic_ok"] is False
+    assert analyze("Neuromancer [MP3]", book=book)["automatic_ok"] is True
+    assert analyze("Neuromancer [MP3]", book=book, narrators=["Robertson Dean"])["automatic_ok"] is True
+
+
+def test_ebook_titles_do_not_get_audio_edition_rules():
+    assert analyze("Neuromancer [Abridged]", book={**BOOK, "kind": "ebook"})["automatic_ok"] is True
+
+
+def test_duplicate_annotations_never_remove_sources_or_confirm_by_size():
+    from narratarr.release_analysis import annotate_duplicates
+    rows = [dict(url=str(i), title="Neuromancer", release="Neuromancer by William Gibson", format="MP3", size="580.3 MB", match=100) for i in range(5)]
+    rows[0]["info_hash"] = "a" * 40
+    rows[1]["info_hash"] = "A" * 40
+    rows[2]["info_hash"] = "invalid"
+    rows[3]["release"] = "Different Book"
+    rows[3]["match"] = 70
+    rows[4]["format"] = "FLAC"
+    annotate_duplicates(rows)
+    assert len(rows) == 5
+    assert rows[0]["duplicate"] == rows[1]["duplicate"]
+    assert rows[0]["duplicate"]["kind"] == "hash"
+    assert rows[2]["duplicate"]["kind"] == "possible"
+    assert not rows[3].get("duplicate") and not rows[4].get("duplicate")
+    assert [r["url"] for r in rows] == list(map(str, range(5)))
+
+
+def test_blank_hashes_sizes_and_different_protocols_do_not_confirm_duplicates():
+    from narratarr.release_analysis import annotate_duplicates
+    rows = [dict(title="Neuromancer", format="MP3", size="", match=100, info_hash="x", protocol=p) for p in ("torrent", "usenet")]
+    annotate_duplicates(rows)
+    assert all(not row.get("duplicate") for row in rows)
+
+
+@pytest.fixture
+def releases(monkeypatch):
+    config.update({"prowlarr_url": "http://indexer", "prowlarr_api_key": "test", "qbittorrent_url": "http://client"})
+    rows = []
+    class Indexer:
+        async def search(self, query):
+            return Page(items=rows, page=1, total_pages=1)
+        async def find(self, title, author):
+            return Page(items=[], page=1, total_pages=1)
+    monkeypatch.setattr(wanted, "get_source", lambda name: Indexer())
+    return rows
+
+
+async def test_find_releases_ranks_conflicts_below_unknown_and_best_never_picks_them(releases):
+    releases.extend([
+        Details(url="drama", title="Neuromancer", release="Neuromancer - William Gibson BBC Radio Drama", format="M4B", protocol="torrent", seeders=900),
+        Details(url="plain", title="Neuromancer", release="Neuromancer - William Gibson", format="MP3", protocol="torrent", seeders=1),
+    ])
+    found = await wanted.find_releases(BOOK)
+    assert found[0]["url"] == "plain"
+    assert found[1]["match"] == 100  # honest title score, distinct from recording suitability
+    assert found[1]["release_analysis"]["automatic_ok"] is False
+    assert wanted.best(found)["url"] == "plain"
+    assert wanted.best(found[1:]) is None
+
+
+async def test_best_uses_real_title_score_before_format_and_seeders(releases):
+    rows = [{"url": "weak", "match": 86, "usable": True, "format": "M4B", "seeders": 100},
+            {"url": "strong", "match": 94, "usable": True, "format": "MP3", "seeders": 1}]
+    rows.sort(key=wanted._preference, reverse=True)
+    assert rows[0]["url"] == "strong"
+
+
+def test_api_filters_can_reach_results_after_sixty(releases):
+    releases.extend(Details(url=f"https://example.org/{i}", title="Neuromancer", release="Neuromancer - William Gibson", format="MP3", protocol="torrent") for i in range(65))
+    releases.append(Details(url="https://example.org/m4b", title="Neuromancer", release="Neuromancer - William Gibson", format="M4B", protocol="torrent", seeders=0))
+    book = db.insert({**BOOK, "source": "audible", "source_url": "https://example.org/book", "status": "wanted"})
+    with TestClient(api.app) as client:
+        response = client.get(f"/api/library/{book['id']}/releases")
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 66
+    assert any(r["format"] == "M4B" for r in response.json()["items"])
