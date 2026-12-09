@@ -268,3 +268,52 @@ def test_picker_payload_omits_unused_download_details(releases):
     row=result.json()['items'][0]
     assert row['url']=='https://example.org/release' and row['match']==100
     assert not {'files','description','cover_url','download_url','trackers'} & row.keys()
+
+
+BLACK_ECHO = {'title':'The Black Echo: Special Edition','author':'Michael Connelly','kind':'audiobook',
+              'narrators':['Titus Welliver'],'series':[{'title':'A Harry Bosch Novel','sequence':'1'}]}
+
+
+async def test_black_echo_example_prefers_named_special_edition_and_keeps_all_twelve(releases):
+    import json
+    from pathlib import Path
+    from narratarr.sources.prowlarr import tidy_title
+    config.update({'sabnzbd_url':'http://client','sabnzbd_api_key':'synthetic'})
+    rows=json.loads((Path(__file__).parent/'fixtures/black_echo_releases.json').read_text())
+    for i,row in enumerate(rows):
+        releases.append(Details(url=f'https://example.org/black-echo/{i}',title=tidy_title(row['release']),**row))
+    found=await wanted.find_releases(BLACK_ECHO)
+    assert len(found)==12
+    assert wanted.best(found)['url']=='https://example.org/black-echo/1'
+    special=next(r for r in found if r['url'].endswith('/1'))
+    assert special['match']==100
+    assert special['release_analysis']['requested_edition_match'] is True
+    assert special['release_analysis']['narrators']==[]  # edition name doesn't prove Titus
+    plain=next(r for r in found if r['url'].endswith('/0'))
+    assert plain['match']==100 and plain['release_analysis']['automatic_ok'] is True
+    assert plain['release_analysis']['edition']=='unknown'
+    dick=next(r for r in found if r['url'].endswith('/3'))
+    assert dick['release_analysis']['narrators']==['Dick Hill']
+    assert 'narrator_conflict' in codes(dick['release_analysis'])
+    assert wanted.best([dick]) is None
+    pack=next(r for r in found if r['url'].endswith('/4'))
+    assert 'collection' in codes(pack['release_analysis'])
+    assert wanted.best([pack]) is None
+    for ending in ('/5','/6','/7','/8'):
+        item=next(r for r in found if r['url'].endswith(ending))
+        assert item['duplicate']['kind']=='possible'
+
+
+def test_known_narrator_match_is_positive_evidence_without_penalizing_unknown():
+    known=analyze('The Black Echo narrated by Titus Welliver [MP3]', book=BLACK_ECHO)
+    unknown=analyze('The Black Echo [M4B]',book=BLACK_ECHO)
+    assert known['narrator_match'] is True
+    assert unknown['narrator_match'] is False
+    assert unknown['automatic_ok'] is True
+
+
+def test_series_range_requires_series_evidence_not_a_bitrate_range():
+    pack=analyze('Harry Bosch 1-5 Michael Connelly - The Black Echo.rar',book=BLACK_ECHO)
+    single=analyze('Michael Connelly - The Black Echo [64-128 kbps]',book=BLACK_ECHO)
+    assert 'collection' in codes(pack) and not pack['automatic_ok']
+    assert 'collection' not in codes(single) and single['automatic_ok']
