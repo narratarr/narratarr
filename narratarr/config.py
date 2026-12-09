@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import os
 import re
 import threading
@@ -23,6 +26,11 @@ if "NARRATARR_DATA" not in os.environ and not DATA_DIR.exists() and _OLD_DATA_DI
 
 @dataclass
 class Settings:
+    # A static key for the v1 API, the way Sonarr and Radarr have one: point an external tool at the
+    # install without it having to sign in and rotate tokens. Opt-in — empty until an admin creates one
+    # — and stored only as a hash, so the install cannot hand the key back out. It reads the library and
+    # nothing else (see apiv1.library_reader).
+    api_key_hash: str = ""
     rd_api_key: str = ""
     library_dir: str = os.environ.get("NARRATARR_LIBRARY") or str(Path.home() / "Audiobooks")
     folder_template: str = "{author}/{title}"
@@ -145,6 +153,7 @@ class Settings:
                 "password": _mask(c.get("password", ""), "x_password"),
                 "api_key": _mask(c.get("api_key", ""), "x_api_key"),
             })
+        d["api_key_configured"] = api_key_set()
         d["rd_configured"] = bool(self.rd_api_key)
         d["ad_configured"] = bool(self.ad_api_key)
         d["tb_configured"] = bool(self.tb_api_key)
@@ -174,7 +183,8 @@ class Settings:
 
 # Never sent to the browser, even masked, and never changed through the settings form: they act as the
 # user's own account elsewhere. Only the code that connects and disconnects that account writes them.
-SERVER_ONLY = ("hardcover_access_token", "hardcover_refresh_token", "hardcover_token_expires")
+SERVER_ONLY = ("hardcover_access_token", "hardcover_refresh_token", "hardcover_token_expires",
+               "api_key_hash")
 SECRETS = (
     "rd_api_key", "ad_api_key", "tb_api_key", "pm_api_key", "audiobookshelf_token", "brave_api_key", "prowlarr_api_key", "sabnzbd_api_key",
     "nzbget_password", "qbittorrent_password", "transmission_password", "deluge_password", "torznab_api_key",
@@ -219,17 +229,52 @@ def load() -> Settings:
     with _lock:
         if _settings is None:
             _settings = Settings()
+            migrated_key = False
             if SETTINGS_FILE.exists():
                 raw = json.loads(SETTINGS_FILE.read_text())
                 for old, new in RENAMED.items():
                     if old in raw and new not in raw:
                         raw[new] = raw[old]
+                legacy = raw.pop("api_key", "")
+                migrated_key = bool(legacy and not raw.get("api_key_hash"))
+                if migrated_key:
+                    # Installs before the key was hashed kept it in the clear here. Hash it and drop the
+                    # plaintext, so the same key keeps working and the file stops carrying it.
+                    raw["api_key_hash"] = _hash_api_key(legacy)
                 known = {f.name: f for f in fields(Settings)}
                 for k, v in raw.items():
                     if k in known:
                         setattr(_settings, k, as_bool(v) if isinstance(known[k].default, bool) else v)
             migrate_clients(_settings)
+            if migrated_key:
+                # Write the hashed form back so the plaintext key stops living in settings.json.
+                DATA_DIR.mkdir(parents=True, exist_ok=True)
+                _write_private(SETTINGS_FILE, json.dumps(asdict(_settings), indent=2))
         return _settings
+
+
+def _hash_api_key(key: str) -> str:
+    """A 128-bit random key needs no salt or stretching: it cannot be guessed, only leaked."""
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def api_key_set() -> bool:
+    return bool(load().api_key_hash)
+
+
+def api_key_matches(candidate: str) -> bool:
+    """Constant-time, and byte-wise: compare_digest on str raises for non-ASCII input."""
+    stored = load().api_key_hash
+    if not stored or not candidate:
+        return False
+    return hmac.compare_digest(_hash_api_key(candidate).encode(), stored.encode())
+
+
+def regenerate_api_key() -> str:
+    """Create a key and return it once. Only its hash is stored, so it cannot be read back later."""
+    key = secrets.token_hex(16)
+    update({"api_key_hash": _hash_api_key(key)})
+    return key
 
 
 def as_bool(v) -> bool:

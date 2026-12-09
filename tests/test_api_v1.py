@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from narratarr import api, apiv1, audible, auth, db, tokens, users, wanted
+from narratarr import api, apiv1, audible, auth, config, db, tokens, users, wanted
 
 pytestmark = pytest.mark.real_auth
 
@@ -790,3 +790,223 @@ def test_an_apps_listener_request_waits_for_approval(app, kid):
     assert db.get(req["id"])["status"] == "requested"
     # To an app it's still "wanted" (the API's statuses don't change), with a message saying why.
     assert req["status"] == "wanted" and req["message"] == "Waiting for an admin to approve it."
+
+
+# ---- the install's API key: read-only, opt-in, stored hashed ---------------------------------
+
+def key(app):
+    """An install key, created the way an admin creates one."""
+    return {"X-API-Key": config.regenerate_api_key()}
+
+
+def test_a_fresh_install_has_no_api_key(app):
+    """Opt-in: nothing to leak until an admin asks for one."""
+    assert config.api_key_set() is False
+    assert config.load().public()["api_key_configured"] is False
+    assert app.get("/api/v1/library", headers={"X-API-Key": ""}).status_code == 401
+
+
+def test_the_key_is_stored_as_a_hash_and_works_after_a_restart(app):
+    new = config.regenerate_api_key()
+    assert len(new) == 32 and all(c in "0123456789abcdef" for c in new)
+    on_disk = json.loads(config.SETTINGS_FILE.read_text())
+    assert not on_disk.get("api_key"), "the plaintext key must not be on disk"
+    assert new not in json.dumps(on_disk), "the key must not be recoverable from settings.json"
+    config._settings = None  # as if the process restarted
+    assert config.api_key_matches(new), "a key that stops working on restart is useless"
+    assert config.api_key_matches(new.upper()) is False
+
+
+def test_a_legacy_plaintext_key_is_hashed_on_load_and_keeps_working(app):
+    legacy = "ab" * 16
+    config.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config.SETTINGS_FILE.write_text(json.dumps({"api_key": legacy}))
+    config._settings = None
+    assert config.api_key_matches(legacy), "an existing install keeps the key it has"
+    assert "api_key" not in json.loads(config.SETTINGS_FILE.read_text()), "plaintext is dropped"
+    assert app.get("/api/v1/library", headers={"X-API-Key": legacy}).status_code == 200
+
+
+def test_the_api_key_reads_the_library_without_signing_in(app, people):
+    db.insert({"title": "Dune", "author": "Frank Herbert", "kind": "audiobook", "source": "audiobookbay",
+               "source_url": "https://example.test/dune", "status": "completed"})
+    books = app.get("/api/v1/library", headers=key(app))
+    assert books.status_code == 200, books.text
+    assert [b["title"] for b in books.json()["items"]] == ["Dune"]
+    assert app.get("/api/v1/library/stats", headers=key(app)).json()["completed"] == 1
+    one = books.json()["items"][0]
+    assert app.get(f"/api/v1/library/{one['id']}", headers=key(app)).json()["title"] == "Dune"
+
+
+def test_the_key_can_do_nothing_but_read(app, people):
+    """The whole point of the scoping: a key lifted from a dashboard config is not an admin login."""
+    headers = key(app)
+    assert app.post("/api/v1/requests", headers=headers, json={"asin": "B002V1OF70", "kind": "audiobook"}).status_code in (401, 403)
+    # Requests are not the library: the key is scoped to GET /library*, so this is a 401 as well.
+    assert app.get("/api/v1/requests", headers=headers).status_code == 401
+    assert app.get("/api/v1/settings/api-key", headers=headers).status_code in (401, 403)
+    assert app.post("/api/v1/settings/api-key/regenerate", headers=headers).status_code in (401, 403)
+
+
+def test_a_wrong_api_key_is_a_401_and_says_nothing_useful(app):
+    r = app.get("/api/v1/library", headers={"X-API-Key": "0" * 32})
+    assert r.status_code == 401
+    assert err(r) == "unauthorized"  # the same answer as no credentials at all
+
+
+def test_a_key_that_was_never_created_never_matches_anything(app):
+    config.load()
+    assert app.get("/api/v1/library", headers={"X-API-Key": "0" * 32}).status_code == 401
+    assert app.get("/api/v1/library", headers={"X-API-Key": ""}).status_code == 401
+
+
+def test_a_non_ascii_key_is_not_an_error(app):
+    """compare_digest raises TypeError on str with non-ASCII input, so the comparison is on bytes."""
+    good = config.regenerate_api_key()
+    # httpx refuses to send a non-ASCII header at all, so the crash path is covered where it happens:
+    # the comparison itself. A raw client can still deliver those bytes.
+    assert config.api_key_matches("këy-✓") is False, "a non-ASCII guess must be a miss, not a crash"
+    assert config.api_key_matches(good) is True
+
+
+def test_no_key_header_still_uses_the_bearer_token(app, people):
+    t = login(app, "kid", "listen-only")
+    assert app.get("/api/v1/library", headers=bearer(t["access_token"])).status_code == 200
+
+
+def test_a_wrong_key_falls_through_to_the_bearer_token(app, people):
+    """A stale key next to a working token is a miss, not a refusal."""
+    t = login(app, "kid", "listen-only")
+    headers = {**bearer(t["access_token"]), "X-API-Key": "0" * 32}
+    assert app.get("/api/v1/library", headers=headers).status_code == 200
+
+
+def test_the_key_itself_is_never_public(app):
+    config.regenerate_api_key()
+    public = config.load().public()
+    assert public["api_key_configured"] is True
+    assert "api_key" not in public, "there is no plaintext to mask"
+    assert "api_key_hash" not in public
+
+
+def test_only_an_admin_can_see_whether_a_key_exists(app, people):
+    t = login(app, "kid", "listen-only")
+    r = app.get("/api/v1/settings/api-key", headers=bearer(t["access_token"]))
+    assert r.status_code == 403 and err(r) == "forbidden"
+
+
+def test_an_admin_gets_the_status_and_not_the_key(app, people):
+    """Only a hash is stored, so there is nothing to hand back."""
+    config.regenerate_api_key()
+    t = login(app, "desmond", "correct horse")
+    r = app.get("/api/v1/settings/api-key", headers=bearer(t["access_token"]))
+    assert r.status_code == 200 and r.json() == {"configured": True}
+
+
+def test_regenerating_replaces_the_key_and_the_old_one_stops_working(app, people):
+    t = login(app, "desmond", "correct horse")
+    old = config.regenerate_api_key()
+    r = app.post("/api/v1/settings/api-key/regenerate", headers=bearer(t["access_token"]))
+    assert r.status_code == 200, r.text
+    new = r.json()["api_key"]
+    assert new != old and len(new) == 32
+    assert app.get("/api/v1/library", headers={"X-API-Key": new}).status_code == 200
+    assert app.get("/api/v1/library", headers={"X-API-Key": old}).status_code == 401
+    config._settings = None
+    assert config.api_key_matches(new), "the new key is the one on disk"
+
+
+def test_a_listener_cannot_regenerate_the_key(app, people):
+    t = login(app, "kid", "listen-only")
+    old = config.regenerate_api_key()
+    r = app.post("/api/v1/settings/api-key/regenerate", headers=bearer(t["access_token"]))
+    assert r.status_code == 403
+    assert config.api_key_matches(old), "a listener cannot invalidate the install key"
+
+
+def test_the_new_routes_are_in_the_contract(app):
+    paths = app.get("/api/v1/openapi.json").json()["paths"]
+    assert "/settings/api-key" in paths and "/settings/api-key/regenerate" in paths
+
+
+# ---- what a dashboard asks for ------------------------------------------------------------------
+
+def shelf():
+    """One book in each state a dashboard cares about, with and without categories."""
+    db.insert({"title": "Dune", "author": "Frank Herbert", "kind": "audiobook", "source": "audiobookbay",
+               "source_url": "https://example.test/dune", "status": "completed",
+               "categories": ["Science Fiction", "Space Opera"]})
+    db.insert({"title": "Project Hail Mary", "author": "Andy Weir", "kind": "audiobook",
+               "source": "audiobookbay", "source_url": "https://example.test/phm", "status": "completed",
+               "categories": ["Science Fiction"]})
+    db.insert({"title": "Piranesi", "author": "Susanna Clarke", "kind": "ebook", "source": "audiobookbay",
+               "source_url": "https://example.test/piranesi", "status": "completed"})
+    db.insert({"title": "The Dispossessed", "author": "Ursula K. Le Guin", "kind": "audiobook",
+               "source": "audiobookbay", "source_url": "https://example.test/dispossessed",
+               "status": "downloading", "progress": 42.5, "speed": 1250000})
+    db.insert({"title": "Solaris", "author": "Stanisław Lem", "kind": "audiobook", "source": "audiobookbay",
+               "source_url": "https://example.test/solaris", "status": "wanted"})
+
+
+def test_stats_counts_by_category(app, people):
+    shelf()
+    body = app.get("/api/v1/library/stats", headers=key(app)).json()
+    assert body["total"] == 5 and body["completed"] == 3
+    assert body["by_category"] == {"Science Fiction": 2, "Space Opera": 1}
+
+
+def test_the_summary_is_everything_in_one_call(app, people):
+    shelf()
+    body = app.get("/api/v1/library/summary", headers=key(app)).json()
+    assert body["total"] == 5 and body["completed"] == 3 and body["active"] == 1 and body["wanted"] == 1
+    assert body["by_category"] == {"Science Fiction": 2, "Space Opera": 1}
+    assert body["by_format"] == {"audiobook": 4, "ebook": 1}
+    assert body["by_status"] == {"wanted": 1, "downloading": 1, "available": 3, "failed": 0}
+
+
+def test_categories_are_biggest_first_and_absent_when_no_book_has_one(app, people):
+    assert app.get("/api/v1/library/summary", headers=key(app)).json()["by_category"] == {}
+    for i, cat in enumerate(["B", "A", "A", "C", "A", "B"]):
+        db.insert({"title": f"Book {i}", "author": "X", "kind": "audiobook", "source": "audiobookbay",
+                   "source_url": f"https://example.test/{i}", "status": "completed", "categories": [cat]})
+    assert list(app.get("/api/v1/library/stats", headers=key(app)).json()["by_category"].items()) == \
+        [("A", 3), ("B", 2), ("C", 1)]
+
+
+def test_downloads_is_only_what_is_downloading_with_progress(app, people):
+    shelf()
+    body = app.get("/api/v1/library/downloads", headers=key(app)).json()
+    assert body["total"] == 1
+    book = body["items"][0]
+    assert book["title"] == "The Dispossessed"
+    assert book["status"] == "downloading" and book["progress"] == 42.5 and book["speed"] == 1250000
+    assert book["stage"] == "downloading"
+
+
+def test_missing_is_only_what_is_wanted(app, people):
+    shelf()
+    body = app.get("/api/v1/library/missing", headers=key(app)).json()
+    assert [b["title"] for b in body["items"]] == ["Solaris"]
+    assert body["items"][0]["status"] == "wanted"
+
+
+def test_an_empty_library_answers_zeroes_rather_than_failing(app, people):
+    summary = app.get("/api/v1/library/summary", headers=key(app)).json()
+    assert summary == {"total": 0, "completed": 0, "active": 0, "wanted": 0, "failed": 0, "requested": 0,
+                       "by_category": {}, "by_format": {"audiobook": 0, "ebook": 0},
+                       "by_status": {"wanted": 0, "downloading": 0, "available": 0, "failed": 0}}
+    assert app.get("/api/v1/library/downloads", headers=key(app)).json()["total"] == 0
+    assert app.get("/api/v1/library/missing", headers=key(app)).json()["total"] == 0
+
+
+def test_the_dashboard_routes_want_the_key_like_everything_else(app, people):
+    for path in ("/library/summary", "/library/downloads", "/library/missing", "/library/stats"):
+        assert app.get(f"/api/v1{path}").status_code == 401, path
+        assert app.get(f"/api/v1{path}", headers={"X-API-Key": "0" * 32}).status_code == 401, path
+        assert app.get(f"/api/v1{path}", headers=key(app)).status_code == 200, path
+
+
+def test_the_dashboard_routes_are_in_the_contract(app):
+    paths = app.get("/api/v1/openapi.json").json()["paths"]
+    for path in ("/library/summary", "/library/downloads", "/library/missing"):
+        assert path in paths, path

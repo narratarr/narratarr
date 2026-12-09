@@ -99,6 +99,46 @@ Replies `204`. Every token from this sign-in stops working.
 
 `GET /api/v1/me` returns `{"user": {…}, "app": {"id": 7, "name": "Fable Frog on Sam's iPhone"}}`. A user's `role` is `admin` or `listener`; both can search, request and follow requests.
 
+## Using an API key instead of signing in
+
+For a tool that just reads the library — a dashboard, a Home Assistant sensor, a script on a cron —
+signing in and refreshing a token is a lot of machinery. An install can have one static key for
+that, the way Sonarr and Radarr do: send it as `X-API-Key` and skip the login.
+
+```http
+GET /api/v1/library
+X-API-Key: 3f9c1b8e6a24d7c05e2b9f4a8d16c730
+```
+
+The key is **read-only**: it is accepted on the `GET /api/v1/library*` routes and nowhere else.
+A key holder cannot request books, approve them, or change settings — it gets a listener-shaped
+identity attributed to `api`, and no route that needs an admin accepts it. Treat it like a
+password anyway, and use HTTPS: it reads your whole shelf.
+
+**There is no key by default.** Nothing is generated on first run; key auth is off until an admin
+creates one. An admin creates or replaces it with
+`POST /api/v1/settings/api-key/regenerate`, and only the value that response returns can ever be
+used — the install stores a hash, so the key cannot be read back afterwards. A listener cannot
+create or replace it: someone who can only listen shouldn't be able to mint a library credential.
+
+```http
+POST /api/v1/settings/api-key/regenerate
+Authorization: Bearer ***
+
+{"api_key": "8b1d4f7a2c95e3607ad4b8f1c29e6d05"}
+```
+
+`GET /api/v1/settings/api-key` (admin) answers only whether a key exists — `{"configured": true}`
+— because there is nothing else to return.
+
+**Replacing it.** The regenerate endpoint returns a new key and the old one stops working
+immediately. Do that whenever a key has been somewhere it shouldn't have been — pasted into a
+chat, committed to a repo, left in a screenshot.
+
+If an `X-API-Key` header doesn't match, the request falls through to the normal token or session
+check rather than being refused outright, so a client that sends a stale key and a good bearer token
+still works. With no other credentials it is the usual `401`.
+
 ## Finding a book
 
 ```http
@@ -217,6 +257,107 @@ DELETE /api/v1/requests/{id}
 ```
 
 Replies `204`. This stops a download in progress and removes the request. Only the person who requested it, or an admin, can cancel it (`403 forbidden` otherwise). Books already in the library can't be removed through the API (`409 conflict`).
+
+## Reading the library
+
+Read-only views of what Narratarr has: six paths, including one per book. All of them take the API key,
+so a dashboard needs no login — that is the whole of what the key can do.
+
+| path | what it answers |
+| --- | --- |
+| `GET /library` | the books, newest first. `?status=`, `?format=` (`audiobook`, `ebook` or `all`, the default), `?limit=`, `?offset=` |
+| `GET /library/summary` | every number a dashboard shows, in one call |
+| `GET /library/downloads` | just what is downloading, with progress and speed |
+| `GET /library/missing` | just what Narratarr is still looking for |
+
+`/library/summary` is the one to use when a dashboard wants several numbers, because Homarr and Home
+Assistant sensors each get one URL:
+
+```http
+GET /api/v1/library/summary
+X-API-Key: 3f9c1b8e6a24d7c05e2b9f4a8d16c730
+```
+
+```json
+{
+  "total": 412,
+  "completed": 388,
+  "active": 2,
+  "wanted": 19,
+  "failed": 3,
+  "requested": 0,
+  "by_category": {"Science Fiction": 96, "Fantasy": 71, "History": 12},
+  "by_format": {"audiobook": 350, "ebook": 62},
+  "by_status": {"wanted": 19, "downloading": 2, "available": 388, "failed": 3}
+}
+```
+
+`by_category` is biggest first. A book in two categories counts in both, and a book the sources gave
+no category for is in none of them, so the category counts can add up to more than `total` and can
+also add up to less. `by_format` and `by_status` always carry every key, so a dashboard can read a
+number without checking that it exists.
+
+### Homarr
+
+Add the widget, or a **Custom API** widget, with:
+
+- URL: `http://narratarr.local:8484/api/v1/library/summary`
+- Method: `GET`
+- Header: `X-API-Key: <your key>`
+
+Then map the sensor to `$.total`, `$.active` or `$.wanted`. For a book count per shelf, point a second
+widget at `/api/v1/library/downloads` and use `$.total`, which is the number of books downloading right
+now.
+
+### Home Assistant
+
+`rest` sensors, one URL each, all with the same key:
+
+```yaml
+sensor:
+  - platform: rest
+    name: Narratarr library
+    resource: http://narratarr.local:8484/api/v1/library/summary
+    headers:
+      X-API-Key: !secret narratarr_api_key
+    value_template: "{{ value_json.completed }}"
+    json_attributes:
+      - active
+      - wanted
+      - failed
+      - by_format
+    scan_interval: 300
+
+  - platform: rest
+    name: Narratarr downloading
+    resource: http://narratarr.local:8484/api/v1/library/downloads
+    headers:
+      X-API-Key: !secret narratarr_api_key
+    value_template: "{{ value_json.total }}"
+    scan_interval: 60
+```
+
+Put the key in `secrets.yaml` (`narratarr_api_key: 3f9c…`) rather than in the sensor, and keep
+`scan_interval` in minutes: the key doesn't rate limit, but there is no reason to ask a home server
+every five seconds.
+
+### Downloads and missing
+
+Both return the same book shape as `/library`, so a dashboard that already parses one parses the
+other:
+
+```json
+{
+  "items": [
+    {"id": 41, "title": "The Dispossessed", "status": "downloading", "stage": "downloading",
+     "progress": 42.5, "speed": 1250000, "cover_url": "https://…", "authors": ["Ursula K. Le Guin"]}
+  ],
+  "total": 1, "limit": 1, "offset": 0
+}
+```
+
+`progress` is 0 to 100, `speed` is bytes per second, and both are `null` for a book that is not
+downloading.
 
 ## Errors
 
