@@ -34,10 +34,10 @@ const { runInNewContext } = await import('node:vm');
 const app = await readFile(new URL('../../narratarr/static/app.js', import.meta.url), 'utf8');
 const renderer = app.slice(app.indexOf('function releasesHTML('), app.indexOf('async function showReleases('));
 const escape = v => String(v ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const render = (items, filters = {}, ebook = false) => runInNewContext(renderer + '\nreleasesHTML(res)', {
-  res:{items,auto_match:85}, state:{drawer:{releaseFilters:filters}}, selectReleases,
+const render = (items, filters = {}, ebook = false, page = 0) => runInNewContext(renderer + '\nreleasesHTML(res)', {
+  res:{items,auto_match:85}, state:{drawer:{releaseFilters:filters,releasePage:page}}, selectReleases,
   releaseSource:r=>r.indexer||r.source||'Unknown', isEbook:()=>ebook, drawerBook:()=>({}),
-  sourceInfo:()=>({label:'Indexer'}), releaseBitrate:r=>r.bitrate||'', I:{alert:''}, esc:escape,
+  sourceInfo:name=>({label:name==='librivox'?'LibriVox':'Indexer'}), releaseBitrate:r=>r.bitrate||'', I:{alert:''}, esc:escape,
 });
 test('renderer escapes release evidence and retains filtered Grab identity', () => {
   const items = rows.map(r=>({...r,source:'prowlarr',usable:true}));
@@ -58,4 +58,31 @@ test('renderer shows empty/reset states and ebook formats', () => {
   const html=render(rows,{},true);
   assert.match(html,/value="EPUB"/);
   assert.doesNotMatch(html,/Edition unknown/);
+});
+
+test('invalid and infinite numeric values sort after valid values', () => {
+  assert.equal(sizeValue('1..2 GB'), null);
+  assert.equal(sizeValue('9'.repeat(400)+' GB'), null);
+  const values = [{url:'bad',size:'1..2 GB'},{url:'small',size:'1 MB'},{url:'big',size:'1 GB'}];
+  assert.deepEqual(selectReleases(values,{sort:'size'}).map(x=>x.item.url),['big','small','bad']);
+  assert.deepEqual(selectReleases(values,{sort:'size_asc'}).map(x=>x.item.url),['small','big','bad']);
+});
+
+test('page rendering stays bounded while filtering and sorting use all results', () => {
+  const values=Array.from({length:123},(_,index)=>({url:String(index),format:'M4B',match:100,size:`${index+1} MB`,usable:true}));
+  const first=render(values,{sort:'size_asc'});
+  assert.equal((first.match(/data-grab=/g)||[]).length,50);
+  assert.match(first,/1–50 of 123/);
+  assert.match(first,/data-rel-page="1"/);
+  const last=render(values,{sort:'size_asc'},false,2);
+  assert.equal((last.match(/data-grab=/g)||[]).length,23);
+  assert.match(last,/data-grab="100"/);
+  assert.match(last,/101–123 of 123/);
+  assert.doesNotMatch(last,/data-grab="0"/);
+});
+
+test('source options share friendly labels with rows', () => {
+  const html=render([{url:'free',source:'librivox',title:'Neuromancer',match:100,usable:true}]);
+  assert.match(html,/<option value="librivox"[^>]*>LibriVox<\/option>/);
+  assert.match(html,/Recommended/);
 });

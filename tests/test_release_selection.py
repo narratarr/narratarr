@@ -198,3 +198,73 @@ def test_matching_work_words_do_not_trigger_cross_protocol_size_deduplication():
     rows = [dict(title='Neuromancer', format='MP3', size='500 MB', match=100,protocol=p) for p in ('torrent','usenet')]
     annotate_duplicates(rows)
     assert all(not row.get('duplicate') for row in rows)
+
+
+@pytest.mark.parametrize('credit,names', [
+    ('Robertson Dean and John Smith', ['Robertson Dean', 'John Smith']),
+    ('Robertson Dean, John Smith', ['Robertson Dean', 'John Smith']),
+    ('Robertson Dean & John Smith', ['Robertson Dean', 'John Smith']),
+    ('Robertson Dean; John Smith', ['Robertson Dean', 'John Smith']),
+    ('Robertson Dean 2011', ['Robertson Dean']),
+])
+def test_narrator_credit_lists_and_years_do_not_invent_conflicts(credit, names):
+    result = analyze(f'Neuromancer - William Gibson read by {credit} [MP3]', book={**BOOK, 'narrators': names})
+    assert result['narrators'] == names
+    assert result['automatic_ok'] is True
+
+
+def test_graphicaudio_brand_requires_recording_review():
+    result = analyze('Neuromancer - William Gibson [GraphicAudio]')
+    assert 'adaptation' in codes(result)
+    assert not result['automatic_ok']
+
+
+def test_overlapping_duplicate_evidence_remains_traceable_on_every_member():
+    from narratarr.release_analysis import annotate_duplicates
+    rows = [dict(url=str(i),title='Neuromancer',format='MP3',size='500 MB',match=100,info_hash=('a' if i<2 else 'b')*40) for i in range(3)]
+    annotate_duplicates(rows)
+    assert {d['kind'] for d in rows[0]['duplicates']} == {'hash','possible'}
+    for row in rows:
+        for relation in row['duplicates']:
+            members = [r for r in rows if relation in r['duplicates']]
+            assert len(members) == relation['count'] >= 2
+    previous = [dict(r) for r in rows]
+    annotate_duplicates(rows)
+    assert rows == previous
+
+
+def test_shared_hash_alone_does_not_need_redundant_size_warning():
+    from narratarr.release_analysis import annotate_duplicates
+    rows = [dict(url=str(i),format='MP3',size='500 MB',match=100,info_hash='a'*40) for i in range(2)]
+    annotate_duplicates(rows)
+    assert all([d['kind'] for d in r['duplicates']] == ['hash'] for r in rows)
+
+
+async def test_large_search_yields_to_other_requests_during_matching(releases, monkeypatch):
+    import asyncio
+    from narratarr import release_analysis
+    releases.extend(Details(url=str(i),title='Neuromancer',author='William Gibson',release='Neuromancer - William Gibson',protocol='torrent') for i in range(200))
+    original = release_analysis.analyze
+    observed = []
+    ticks = []
+    def inspect(book, item):
+        if not observed:
+            asyncio.get_running_loop().call_soon(lambda: ticks.append(True))
+        observed.append(bool(ticks))
+        return original(book, item)
+    monkeypatch.setattr(release_analysis, 'analyze', inspect)
+    assert len(await wanted.find_releases(BOOK)) == 200
+    assert observed[0] is False
+    assert observed[-1] is True
+
+
+def test_picker_payload_omits_unused_download_details(releases):
+    releases.append(Details(url='https://example.org/release',title='Neuromancer',author='William Gibson',release='Neuromancer - William Gibson',
+                            protocol='torrent',format='M4B',description='unused'*1000,files=[{'url':'https://example.org/audio.mp3','size':1}]*1000))
+    book=db.insert({**BOOK,'source':'audible','source_url':'https://example.org/book','status':'wanted'})
+    with TestClient(api.app) as client:
+        result=client.get(f"/api/library/{book['id']}/releases")
+    assert result.status_code==200
+    row=result.json()['items'][0]
+    assert row['url']=='https://example.org/release' and row['match']==100
+    assert not {'files','description','cover_url','download_url','trackers'} & row.keys()
