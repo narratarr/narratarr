@@ -20,7 +20,7 @@ def download_files(payload, name="book.mp3"):
     return [{"filename": name, "filesize": len(payload), "download": "https://files.example/book"}]
 
 
-@pytest.mark.parametrize("commit_seconds", [0.9, 4.0])
+@pytest.mark.parametrize("commit_seconds", [0.0, 0.74, 0.75, 0.9, 4.0])
 async def test_slow_progress_commit_does_not_report_again_for_every_buffer(tmp_path, monkeypatch, commit_seconds):
     # An instant 1 MiB response needs one report, even when that report takes longer
     # than the reporting interval. Advancing a fake clock avoids wall-clock assertions.
@@ -92,6 +92,90 @@ async def test_cancellation_waits_for_an_in_flight_progress_write(tmp_path, monk
     finally:
         released.set()
         await asyncio.gather(task, *([cancel] if cancel is not None else []), return_exceptions=True)
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_shutdown_drains_an_in_flight_progress_write(tmp_path, monkeypatch, write_fails):
+    entered, released, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def update(book_id, **changes):
+        entered.set()
+        assert released.wait(2), "Test did not release progress write"
+        finished.set()
+        if write_fails:
+            raise sqlite3.OperationalError("synthetic shutdown commit failure")
+
+    monkeypatch.setattr(db, "update", update)
+    instance = download_worker(b"audio")
+    task = asyncio.create_task(instance._download(1, download_files(b"audio"), tmp_path))
+    instance.running[1] = task
+    stopping = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        stopping = asyncio.create_task(instance.stop())
+        # Let stop cancel and gather the running coroutine, while the write remains blocked.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not stopping.done(), "A progress write must not outlive worker shutdown"
+        released.set()
+        await stopping
+        assert task.cancelled()
+        assert finished.is_set()
+        assert not instance.threads
+    finally:
+        released.set()
+        await asyncio.gather(task, *([stopping] if stopping else []),
+                             *list(instance.threads.values()), return_exceptions=True)
+
+
+async def test_paced_stream_keeps_reporting_after_slow_commits(tmp_path, monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    updates = []
+
+    def update(book_id, **changes):
+        updates.append(changes)
+        clock.now += 0.9
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(6):
+                clock.now += 0.5
+                yield b"x" * (1 << 16)
+
+    monkeypatch.setattr(db, "update", update)
+    instance = Worker(transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Stream())))
+    payload = b"x" * (6 << 16)
+    await instance._download(1, download_files(payload), tmp_path)
+    assert (tmp_path / "book.mp3").read_bytes() == payload
+    assert len(updates) == 3
+    assert [round(report["progress"]) for report in updates] == [17, 50, 83]
+
+
+async def test_concurrent_books_can_report_without_blocking_each_other(tmp_path, monkeypatch):
+    entered = {book_id: threading.Event() for book_id in (1, 2)}
+    released = threading.Event()
+
+    def update(book_id, **changes):
+        entered[book_id].set()
+        assert released.wait(2), "Concurrent progress writes did not yield"
+
+    monkeypatch.setattr(db, "update", update)
+    instance = download_worker(b"audio")
+    folders = [tmp_path / str(book_id) for book_id in (1, 2)]
+    for folder in folders:
+        folder.mkdir()
+    tasks = [asyncio.create_task(instance._download(book_id, download_files(b"audio"), folder))
+             for book_id, folder in zip((1, 2), folders)]
+    try:
+        for event in entered.values():
+            assert await asyncio.to_thread(event.wait, 2)
+        assert set(instance.threads) == {1, 2}
+    finally:
+        released.set()
+        await asyncio.gather(*tasks)
+    assert all((folder / "book.mp3").read_bytes() == b"audio" for folder in folders)
+    assert not instance.threads
 
 
 async def test_progress_write_error_is_not_lost(tmp_path, monkeypatch):
