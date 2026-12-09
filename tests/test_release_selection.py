@@ -319,7 +319,7 @@ def test_series_range_requires_series_evidence_not_a_bitrate_range():
     assert 'collection' not in codes(single) and single['automatic_ok']
 
 
-@pytest.mark.parametrize('example,expected_count',[('project_hail_mary',4),('a_man_called_ove',7)])
+@pytest.mark.parametrize('example,expected_count',[('project_hail_mary',4),('a_man_called_ove',7),('a_promised_land',5),('becoming',8)])
 async def test_further_user_examples_preserve_uncertainty_and_all_choices(releases,monkeypatch,example,expected_count):
     import json
     from pathlib import Path
@@ -340,11 +340,24 @@ async def test_further_user_examples_preserve_uncertainty_and_all_choices(releas
         mixed=next(r for r in found if r['url'].endswith('/2'))
         assert 'format_ambiguity' in codes(mixed['release_analysis'])
         assert all(row['release_analysis']['automatic_ok'] for row in found)
-    else:
+    elif example=='a_man_called_ove':
         partial=next(r for r in found if r['url'].endswith('/4'))
         assert 'possible_partial' in codes(partial['release_analysis'])
         assert partial['release_analysis']['automatic_ok'] is True
         assert all(not row.get('duplicate') for row in found)
+    elif example=='a_promised_land':
+        summary=next(r for r in found if r['url'].endswith('/3'))
+        assert 'summary' in codes(summary['release_analysis'])
+        assert wanted.best([summary]) is None
+    elif example=='becoming':
+        mp3s=[next(r for r in found if r['url'].endswith('/'+n)) for n in ('2','5')]
+        assert mp3s[0]['duplicate']==mp3s[1]['duplicate']
+        assert mp3s[0]['duplicate']['kind']=='possible'
+        for row in found:
+            if 'Unabridged' in row['release']:
+                assert 'unabridged' in codes(row['release_analysis'])
+                assert 'abridged' not in codes(row['release_analysis'])
+                assert row['release_analysis']['automatic_ok']
 
 
 @pytest.mark.parametrize('technical', ['64-128 kbit/s','64-128 kbits/s','64-128 kb/s','24-48 kHz','24-48 MHz','24-48.1 kHz'])
@@ -360,4 +373,16 @@ def test_narrator_credit_stops_before_technical_or_author_suffixes(metadata):
     book={**BOOK,'narrators':['Robertson Dean']}
     result=analyze(f'William Gibson - Neuromancer read by Robertson Dean {metadata}',book=book)
     assert result['narrators']==['Robertson Dean']
+    assert result['automatic_ok']
+
+
+@pytest.mark.parametrize('title', ['A Summary of Everything', 'The Summary'])
+def test_summary_in_the_book_title_is_not_automatically_shortened_content(title):
+    assert analyze(f'{title} by William Gibson [MP3]',book={**BOOK,'title':title})['automatic_ok']
+
+
+def test_requested_summary_can_still_be_selected_deliberately():
+    result=analyze('Blinkist summary: A Promised Land by Barack Obama [MP3]',
+                   book={'title':'A Promised Land: Summary','author':'Barack Obama','kind':'audiobook'})
+    assert 'summary' in codes(result)
     assert result['automatic_ok']
