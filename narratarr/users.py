@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import time
 
-from . import db
+from . import db, events
 
 ROLES = ("admin", "listener")
 SESSION_SECONDS = 30 * 24 * 3600
@@ -166,6 +166,7 @@ def delete(user_id: int) -> None:
         conn.execute("DELETE FROM progress WHERE user_id=?", (user_id,))
         conn.execute("UPDATE books SET requested_by=NULL WHERE requested_by=?", (user_id,))
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+    events.bump()  # every shelf shows who asked for what, so removing someone changes it
 
 
 def _revoke_apps(conn: sqlite3.Connection, user_id: int) -> None:

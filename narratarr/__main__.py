@@ -109,7 +109,10 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print(f"\n  Narratarr {_version()} is running → http://{shown}:{args.port}\n")
-    uvicorn.run("narratarr.api:app", host=args.host, port=args.port, log_level="warning")
+    # Every open tab holds a library stream, and uvicorn waits for open responses at shutdown. There
+    # is nothing to finish in a stream, so don't hold the service up for one.
+    uvicorn.run("narratarr.api:app", host=args.host, port=args.port, log_level="warning",
+                timeout_graceful_shutdown=3)
 
 
 if __name__ == "__main__":
