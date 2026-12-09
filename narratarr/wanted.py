@@ -164,7 +164,10 @@ async def find_releases(book: dict) -> list[dict]:
         if isinstance(res, BaseException):
             errors.append(str(res) if isinstance(res, (ProwlarrError, TorznabError)) else f"Couldn't search {name}.")
             continue
-        for listing in res.items:
+        for index, listing in enumerate(res.items):
+            if index and index % 25 == 0:
+                # Keep large searches from monopolizing the API event loop.
+                await asyncio.sleep(0)
             item = {**listing.to_dict(), "source": name}
             if release_kind(item) not in ("", kind):
                 continue  # an indexer filed it under the wrong category

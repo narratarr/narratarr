@@ -14,7 +14,7 @@ from .search import normalize
 
 # Tags are read outside the book's own title/author, just as languages are.
 _RULES = (
-    ("adaptation", r"\b(?:radio[ ._-]+drama|dramati[sz]ed(?:[ ._-]+adaptation)?|audio[ ._-]+drama|graphic[ ._-]+audio)\b", "Adaptation indicated", True),
+    ("adaptation", r"\b(?:radio[ ._-]+drama|dramati[sz]ed(?:[ ._-]+adaptation)?|audio[ ._-]+drama|graphic[ ._-]*audio)\b", "Adaptation indicated", True),
     ("full_cast", r"\bfull[ ._-]+cast\b", "Full cast indicated", True),
     ("abridged", r"\babridged\b", "Abridged indicated", True),
     ("unabridged", r"\bunabridged\b", "Unabridged indicated", False),
@@ -40,8 +40,8 @@ def _without_work(text: str, book: dict) -> str:
 def _tags(text: str) -> set[str]:
     tags = {code for code, pattern, _, _ in _RULES if re.search(pattern, text, re.I)}
     # "Sprawl Trilogy 01 - Neuromancer" names one volume, not a trilogy payload.
-    if "collection" in tags and re.search(r"\btrilog(?:y|ie)\s+0*\d+\s*[-.:]", text, re.I):
-        without_series = re.sub(r"\btrilog(?:y|ie)\s+0*\d+\s*[-.:]", "", text, flags=re.I)
+    if "collection" in tags and re.search(r"\btrilog(?:y|ie)\s+\d+\s*[-.:]", text, re.I):
+        without_series = re.sub(r"\btrilog(?:y|ie)\s+\d+\s*[-.:]", "", text, flags=re.I)
         if not re.search(_RULES[5][1], without_series, re.I):
             tags.remove("collection")
     return tags
@@ -56,7 +56,8 @@ def _narrators(item: dict, raw: str) -> list[str]:
     if not match:
         return []
     name = re.split(r"\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac)\b", match[1], maxsplit=1, flags=re.I)[0].strip(" ,.;")
-    return [name] if name else []
+    name = re.sub(r"\s+(?:19|20)\d{2}\b.*$", "", name).strip()
+    return [n.strip(" ,.;") for n in re.split(r"\s*(?:,|;|&|\band\b)\s*", name, flags=re.I) if n.strip(" ,.;")]
 
 
 def analyze(book: dict, item: dict) -> dict:
@@ -112,13 +113,23 @@ def annotate_duplicates(items: list[dict]) -> None:
     hashes, fingerprints = defaultdict(list), defaultdict(list)
     for item in items:
         item.pop("duplicate", None)
+        item["duplicates"] = []
         if value := _hash(item):
             hashes[value].append(item)
         fmt, size = (item.get("format") or "").upper(), item.get("size") or ""
         if fmt and size and item.get("match", 0) >= 95:
             fingerprints[(fmt, size, item.get("protocol") or "")].append(item)
-    for groups, kind in ((fingerprints, "possible"), (hashes, "hash")):
-        for number, group in enumerate(groups.values(), 1):
-            if len(group) > 1:
-                for item in group:
-                    item["duplicate"] = {"kind": kind, "group": f"{kind}-{number}", "count": len(group)}
+    for groups, kind in ((hashes, "hash"), (fingerprints, "possible")):
+        number = 0
+        for group in groups.values():
+            if len(group) < 2:
+                continue
+            # A single shared hash already explains this entire size group.
+            if kind == "possible" and len({_hash(i) for i in group}) == 1 and _hash(group[0]):
+                continue
+            number += 1
+            relation = {"kind": kind, "group": f"{kind}-{number}", "count": len(group)}
+            for item in group:
+                item["duplicates"].append(relation)
+                # Retain the strongest single relation for older clients.
+                item.setdefault("duplicate", relation)
