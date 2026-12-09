@@ -4385,7 +4385,7 @@ function releasesHTML(res) {
       const analysis = r.release_analysis;
       const indicators = analysis?.indicators?.map(a => `<span title="${esc(a.evidence)}">${esc(a.label)}</span>`) || [];
       if (analysis && !isEbook(drawerBook())) {
-        if (analysis.edition === "unknown") indicators.unshift("Edition unknown");
+        if (analysis.edition === "unknown" && !analysis.edition_name) indicators.unshift("Edition unknown");
         if (analysis.narrators?.length) indicators.unshift(`Narrator: ${esc(analysis.narrators.join(", "))}`);
       }
       for (const duplicate of r.duplicates || (r.duplicate ? [r.duplicate] : [])) indicators.push(`<span title="${duplicate.kind === "hash" ? "Matching torrent info hash; recording edition remains unverified." : "Similar title match, format and displayed size; content has not been verified."}">${duplicate.kind === "hash" ? "Same torrent" : "Possible duplicate"} #${esc(duplicate.group.split("-").pop())} · ${duplicate.count} results</span>`);

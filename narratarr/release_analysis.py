@@ -24,11 +24,14 @@ _RULES = (
     ("possible_partial", r"\b(?:cd|disc)\s*\d+\b", "Disc number: completeness unknown", False),
     ("archive", r"\.(?:7z(?:\.\d+)?|part\d+\.rar|rar)\b", "Archive in subject", False),
     ("recovery", r"\.par2\b", "Recovery file in subject", False),
+    ("special_edition", r"\bspecial[ ._-]+edition\b", "Special edition indicated", False),
 )
 
 
 def _without_work(text: str, book: dict) -> str:
-    for value in (book.get("title"), book.get("author")):
+    # Preserve edition qualifiers after the work's primary title.
+    title = re.split(r"\s*[:(\[]|\s+-\s+", book.get("title") or "", maxsplit=1)[0]
+    for value in (title, book.get("author")):
         if value:
             # Preserve phrase boundaries and accept scene-style separators.
             pattern = r"[\W_]+".join(re.escape(w) for w in re.findall(r"\w+", value))
@@ -52,7 +55,7 @@ def _narrators(item: dict, raw: str) -> list[str]:
     if isinstance(names, list) and names:
         return [n.strip() for n in names if isinstance(n, str) and n.strip()]
     # Never guess from an author field or a bare name. Stop at edition/format delimiters.
-    match = re.search(r"\b(?:read(?:\s+aloud)?\s+by|narrated\s+by|narrator\s*:)\s*([^\[\]()\n]+)", raw, re.I)
+    match = re.search(r"\b(?:read(?:\s+aloud)?\s+by|narrated\s+by|narrators?(?:\s*:\s*|\s+))\s*([^\[\]()\n]+)", raw, re.I)
     if not match:
         return []
     name = re.split(r"\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac)\b", match[1], maxsplit=1, flags=re.I)[0].strip(" ,.;")
@@ -60,14 +63,43 @@ def _narrators(item: dict, raw: str) -> list[str]:
     return [n.strip(" ,.;") for n in re.split(r"\s*(?:,|;|&|\band\b)\s*", name, flags=re.I) if n.strip(" ,.;")]
 
 
+
+def _series_collection(book: dict, raw: str) -> bool:
+    """Only a range attached to a known series name is evidence of a pack."""
+    for series in book.get("series") or []:
+        if not isinstance(series, dict):
+            continue
+        words = normalize(series.get("title") or "").split()
+        while words and words[0] in {"a", "an", "the"}:
+            words.pop(0)
+        while words and words[-1] in {"novel", "novels", "series", "saga"}:
+            words.pop()
+        if not words:
+            continue
+        name = r"[\W_]+".join(re.escape(w) for w in words)
+        pattern = r"(?<!\w)" + name + r"[\W_]+(\d{1,3})\s*[-–]\s*(\d{1,3})\b(?!\s*(?:kbps|mb|gb|hz)\b)"
+        for match in re.finditer(pattern, raw, re.I):
+            if int(match[2]) > int(match[1]):
+                return True
+    return False
+
+
 def analyze(book: dict, item: dict) -> dict:
     raw = item.get("release") or item.get("title") or ""
-    result = {"edition": "unknown", "narrators": [], "indicators": [], "automatic_ok": True, "reasons": []}
+    result = {"edition": "unknown", "edition_name": "", "requested_edition_match": False,
+              "narrators": [], "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
     if book.get("kind") == "ebook":
         return result
     found = _tags(_without_work(raw, book))
     requested = _tags(book.get("title") or "")
-    result["narrators"] = _narrators(item, raw)
+    if _series_collection(book, raw):
+        found.add("collection")
+    if _series_collection(book, book.get("title") or ""):
+        requested.add("collection")
+    result["narrators"] = _narrators(item, _without_work(raw, {"title": book.get("title")}))
+    if "special_edition" in found:
+        result["edition_name"] = "Special Edition"
+        result["requested_edition_match"] = "special_edition" in requested
     for code, _, label, conflicts in _RULES:
         if code not in found:
             continue
@@ -80,7 +112,8 @@ def analyze(book: dict, item: dict) -> dict:
     wanted = book.get("narrators") or []
     have = result["narrators"]
     if isinstance(wanted, list) and wanted and have:
-        if {normalize(n) for n in wanted} != {normalize(n) for n in have}:
+        result["narrator_match"] = {normalize(n) for n in wanted} == {normalize(n) for n in have}
+        if not result["narrator_match"]:
             result["reasons"].append("Different narrator indicated")
             result["indicators"].append({"code": "narrator_conflict", "label": "Different narrator indicated", "evidence": "Catalog narrators compared with release narrator names"})
     result["automatic_ok"] = not result["reasons"]

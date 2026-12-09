@@ -138,7 +138,9 @@ def _preference(item: dict, kind: str = "audiobook") -> tuple:
     favorite = (item.get("format") or "").upper() == ("EPUB" if kind == "ebook" else "M4B")
     seeders = item.get("seeders")
     alive = 1 if seeders is None or seeders > 0 else 0
-    return (item.get("release_analysis", {}).get("automatic_ok", True), item["match"] >= 95, alive,
+    analysis = item.get("release_analysis", {})
+    recording_evidence = int(analysis.get("requested_edition_match", False)) + int(analysis.get("narrator_match", False))
+    return (analysis.get("automatic_ok", True), item["match"] >= 95, alive, recording_evidence,
             item["match"], free, favorite, seeders if seeders is not None else 50)
 
 
