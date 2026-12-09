@@ -14,6 +14,7 @@ from . import ebooks
 from .search import normalize
 
 _EBOOK_FORMAT = re.compile(r"\b(?:" + "|".join(sorted(ebooks.FORMATS, key=len, reverse=True)) + r")\b", re.I)
+_TECHNICAL_UNIT = re.compile(r"\s*(?:[kmgt]?b(?:its?)?(?:ps|/s)?|[km]?hz)\b", re.I)
 
 # Tags are read outside the book's own title/author, just as languages are.
 _RULES = (
@@ -61,7 +62,7 @@ def _narrators(item: dict, raw: str) -> list[str]:
     match = re.search(r"\b(?:read(?:\s+aloud)?\s+by|narrated\s+by|narrators?(?:\s*:\s*|\s+))\s*([^\[\]()\n]+)", raw, re.I)
     if not match:
         return []
-    name = re.split(r"\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac)\b", match[1], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+    name = re.split(r"\s+by\s+|\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac|vbr|cbr)\b|\b\d{1,4}(?:\.\d+)?\s*(?:kbps|kbits?/s|kb/s|khz)\b", match[1], maxsplit=1, flags=re.I)[0].strip(" ,.;")
     name = re.sub(r"\s+(?:19|20)\d{2}\b.*$", "", name).strip()
     return [n.strip(" ,.;") for n in re.split(r"\s*(?:,|;|&|\band\b)\s*", name, flags=re.I) if n.strip(" ,.;")]
 
@@ -80,9 +81,9 @@ def _series_collection(book: dict, raw: str) -> bool:
         if not words:
             continue
         name = r"[\W_]+".join(re.escape(w) for w in words)
-        pattern = r"(?<!\w)" + name + r"[\W_]+(\d{1,3})\s*[-–]\s*(\d{1,3})\b(?!\s*(?:kbps|mb|gb|hz)\b)"
+        pattern = r"(?<!\w)" + name + r"[\W_]+(\d{1,3})\s*[-–]\s*(\d{1,3})\b(?![.\d])"
         for match in re.finditer(pattern, raw, re.I):
-            if int(match[2]) > int(match[1]):
+            if not _TECHNICAL_UNIT.match(raw[match.end():]) and int(match[2]) > int(match[1]):
                 return True
     return False
 
