@@ -255,6 +255,9 @@ class Worker:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Shielded file/progress work survives task cancellation. Finish it before
+        # shutdown returns, just as cancel_and_wait does for an individual book.
+        await asyncio.gather(*list(self.threads.values()), return_exceptions=True)
 
     def poke(self) -> None:
         self._wake.set()
@@ -847,13 +850,18 @@ class Worker:
                             now = time.monotonic()
                             if now - last_report >= 0.75:
                                 speed = int(window_bytes / max(now - window_start, 1e-6))
-                                window_start, window_bytes, last_report = now, 0, now
-                                db.update(
+                                window_start, window_bytes = now, 0
+                                # A durable commit can be slow: keep it off the event loop, and
+                                # track it so cancel_and_wait cannot leave a late progress write.
+                                await self._in_thread(book_id, lambda _stop: db.update(
                                     book_id,
                                     progress=min(100.0, done * 100 / total),
                                     speed=speed,
                                     detail=f"Downloading {i} of {len(files)} · {name}",
-                                )
+                                ))
+                                # Start the quiet period after the commit. Otherwise a commit
+                                # lasting >= 0.75 s makes every subsequent 64 KiB buffer report.
+                                last_report = time.monotonic()
 
     async def _organize(self, book: dict, tmp: Path, settings: config.Settings) -> Path:
         for archive in list(tmp.glob("*.zip")):
