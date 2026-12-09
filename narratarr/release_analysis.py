@@ -29,6 +29,7 @@ _RULES = (
     ("archive", r"\.(?:7z(?:\.\d+)?|part\d+\.rar|rar)\b", "Archive in subject", False),
     ("recovery", r"\.par2\b", "Recovery file in subject", False),
     ("special_edition", r"\bspecial[ ._-]+edition\b", "Special edition indicated", False),
+    ("summary", r"\b(?:blinkist|summary|summari[sz]ed)\b", "Summary indicated", True),
 )
 
 
@@ -92,22 +93,23 @@ def analyze(book: dict, item: dict) -> dict:
     raw = item.get("release") or item.get("title") or ""
     result = {"edition": "unknown", "edition_name": "", "requested_edition_match": False,
               "narrators": [], "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
+    found = _tags(_without_work(raw, book))
+    requested = _tags(book.get("title") or "")
     if book.get("kind") == "ebook":
+        found &= {"summary"}  # shortened content matters for either book kind
         formats = sorted({fmt.upper() for fmt in _EBOOK_FORMAT.findall(_without_work(raw, book))})
         if len(formats) > 1:
             result["indicators"].append({"code": "format_ambiguity", "label": "Multiple ebook formats named: " + " / ".join(formats),
                                          "evidence": "Release name; the source format is retained and file contents are unverified"})
-        return result
-    found = _tags(_without_work(raw, book))
-    requested = _tags(book.get("title") or "")
-    if _series_collection(book, raw):
-        found.add("collection")
-    if _series_collection(book, book.get("title") or ""):
-        requested.add("collection")
-    result["narrators"] = _narrators(item, _without_work(raw, {"title": book.get("title")}))
-    if "special_edition" in found:
-        result["edition_name"] = "Special Edition"
-        result["requested_edition_match"] = "special_edition" in requested
+    else:
+        if _series_collection(book, raw):
+            found.add("collection")
+        if _series_collection(book, book.get("title") or ""):
+            requested.add("collection")
+        result["narrators"] = _narrators(item, _without_work(raw, {"title": book.get("title")}))
+        if "special_edition" in found:
+            result["edition_name"] = "Special Edition"
+            result["requested_edition_match"] = "special_edition" in requested
     for code, _, label, conflicts in _RULES:
         if code not in found:
             continue
