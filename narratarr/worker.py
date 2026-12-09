@@ -255,6 +255,9 @@ class Worker:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Shielded file/progress work survives task cancellation. Finish it before
+        # shutdown returns, just as cancel_and_wait does for an individual book.
+        await asyncio.gather(*list(self.threads.values()), return_exceptions=True)
 
     def poke(self) -> None:
         self._wake.set()
