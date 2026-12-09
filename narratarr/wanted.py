@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 
 from rapidfuzz import fuzz
 
-from . import audible, config, db, downloaders, ebooks, languages, notify
+from . import audible, config, db, downloaders, ebooks, languages, notify, release_analysis
 from .search import clean_title, normalize
 from .sources import CATALOGS, ProwlarrError, TorznabError, ebook_indexers, ebook_torznab, get_source
 
@@ -138,7 +138,10 @@ def _preference(item: dict, kind: str = "audiobook") -> tuple:
     favorite = (item.get("format") or "").upper() == ("EPUB" if kind == "ebook" else "M4B")
     seeders = item.get("seeders")
     alive = 1 if seeders is None or seeders > 0 else 0
-    return (item["match"] >= 95, alive, free, favorite, seeders if seeders is not None else 50)
+    analysis = item.get("release_analysis", {})
+    recording_evidence = int(analysis.get("requested_edition_match", False)) + int(analysis.get("narrator_match", False))
+    return (analysis.get("automatic_ok", True), item["match"] >= 95, alive, recording_evidence,
+            item["match"], free, favorite, seeders if seeders is not None else 50)
 
 
 async def find_releases(book: dict) -> list[dict]:
@@ -163,12 +166,16 @@ async def find_releases(book: dict) -> list[dict]:
         if isinstance(res, BaseException):
             errors.append(str(res) if isinstance(res, (ProwlarrError, TorznabError)) else f"Couldn't search {name}.")
             continue
-        for listing in res.items:
+        for index, listing in enumerate(res.items):
+            if index and index % 25 == 0:
+                # Keep large searches from monopolizing the API event loop.
+                await asyncio.sleep(0)
             item = {**listing.to_dict(), "source": name}
             if release_kind(item) not in ("", kind):
                 continue  # an indexer filed it under the wrong category
             item["match"] = match(book, item)
             item["usable"] = usable(item, s)
+            item["release_analysis"] = release_analysis.analyze(book, item)
             # What language it's in, from the source or the release name (the book's own words don't count).
             item["language"] = languages.name(item.get("language")) or languages.detect(
                 item.get("release") or item.get("title") or "", ignore=f"{book['title']} {book['author']}")
@@ -178,6 +185,7 @@ async def find_releases(book: dict) -> list[dict]:
     if not found and errors:
         raise ProwlarrError(errors[0])
     found.sort(key=lambda i: (i["usable"], i["language_ok"], *_preference(i, kind)), reverse=True)
+    release_analysis.annotate_duplicates(found)
     return found
 
 
@@ -212,7 +220,8 @@ def best(found: list[dict], skip: list[str] | set[str] | tuple = (), skip_hashes
     for item in found:
         if item["url"] in skip or (skip_hashes and info_hash_of(item) in skip_hashes):
             continue
-        if item["usable"] and item.get("language_ok", True) and item["match"] >= AUTO_MATCH and item.get("seeders") != 0:
+        if (item["usable"] and item.get("language_ok", True) and item["match"] >= AUTO_MATCH
+                and item.get("seeders") != 0 and item.get("release_analysis", {}).get("automatic_ok", True)):
             return item
     return None
 
@@ -264,7 +273,9 @@ async def search_and_grab(book: dict, hold: bool = False) -> dict | None:
     if not pick:
         close = [f for f in found if f["match"] >= AUTO_MATCH]
         note = (
-            "Found matches, but none your download clients can fetch." if close
+            "Found title matches, but their recording details need review. Pick a release to check them."
+            if close and all(not f.get("release_analysis", {}).get("automatic_ok", True) for f in close)
+            else "Found matches, but none your download clients can fetch." if close
             else f"Nothing that matches yet ({len(found)} near misses)." if found else "Nothing found yet."
         )
         if not found and kind_of(book) == "ebook" and (s := config.load()).prowlarr_url and s.prowlarr_api_key:

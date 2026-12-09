@@ -2017,3 +2017,18 @@ button.link { border: 0; background: none; padding: 0; min-height: 32px; color: 
 .route-head b { display: inline-flex; align-items: center; gap: 10px; font: 500 17px/1.2 var(--serif); }
 .route-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; font: 600 13px var(--sans, inherit); color: var(--accent-ink); background: var(--accent-grad); }
 .bad-text { color: var(--err); }
+
+/* Search-local release controls and recording evidence. */
+.release-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.release-controls label { display: flex; flex: 1 1 120px; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-2); }
+.release-controls select { width: 100%; min-width: 0; }
+.releases .rel-main b, .releases .rel-main small { white-space: normal; overflow-wrap: anywhere; }
+.rel .match { text-align: right; white-space: nowrap; }
+.rel .match small { display: block; font-size: 10px; font-weight: 400; color: var(--text-3); }
+.rel-main .rel-review { color: var(--warn, var(--text-2)); }
+
+.release-controls label:last-of-type { flex: 1.5 1 210px; }
+.release-controls .select, .release-controls .btn, .release-pagination .btn { min-height: 44px; }
+.releases .release-order-hint { font-size: 12px; color: var(--text-2); }
+.releases .release-summary, .releases .rel-main small { color: var(--text-2); }
+.release-pagination { display: flex; gap: 8px; margin: 12px 0; }

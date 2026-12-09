@@ -2,6 +2,10 @@
 
 All notable changes to Narratarr. The app shows this under **Settings → Updates**.
 
+## Unreleased
+
+- **Choose between recordings more easily.** The release picker has search-local format and source filters, numeric sorting, and a shown/total count. Title matches are labelled separately from recording evidence; adaptations, collections, abridgement and explicit narrator conflicts are left for manual review. Explicit Special Edition and narrator evidence are preferred, and labelled summaries are held for review. Shared torrent hashes and possible duplicates are marked without removing any source; overlapping evidence stays traceable. Original release names wrap, and filtering includes results beyond the former 60-row limit. Large lists use 50-row pages and matching yields to other requests; technical audio metadata is excluded from narrator/series inference.
+
 ## 0.9.10 — 2026-12-07
 
 - **No more doubled books in Audiobookshelf.** A new download could show up in Audiobookshelf twice, once as a broken "missing" copy. Audiobookshelf's folder watcher spotted the book while its files were still arriving, and Narratarr's library rescan raced it over the same folder. Now a new book's folder is put together out of sight and appears whole in one step. When Audiobookshelf's watcher is on, Narratarr hands it the new book instead of rescanning the whole library. It only does that when it can tell where Audiobookshelf sees the book, from one they both already have. Otherwise it rescans as before. Reported on the Discord by aarsenca and The_Crimson_Chin.
