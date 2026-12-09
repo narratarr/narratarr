@@ -10,7 +10,10 @@ import re
 from collections import defaultdict
 from urllib.parse import parse_qs, urlparse
 
+from . import ebooks
 from .search import normalize
+
+_EBOOK_FORMAT = re.compile(r"\b(?:" + "|".join(sorted(ebooks.FORMATS, key=len, reverse=True)) + r")\b", re.I)
 
 # Tags are read outside the book's own title/author, just as languages are.
 _RULES = (
@@ -21,7 +24,7 @@ _RULES = (
     ("sequel", r"\bsequels?\b", "Sequel content indicated", True),
     ("collection", r"\b(?:omnibus|box[ ._-]*set|collection|books?\s+\d+\s*[-–&]\s*\d+|trilog(?:y|ie))\b", "Collection indicated", True),
     ("partial", r"\b(?:sample|preview|incomplete)\b", "Partial content indicated", True),
-    ("possible_partial", r"\b(?:cd|disc)\s*\d+\b", "Disc number: completeness unknown", False),
+    ("possible_partial", r"\b(?:cd|disc)\s*\d+\b|\b\d{1,3}\s*of\s*\d{1,3}(?=\.(?:mp3|m4[ab]|flac)\b)", "Numbered part: completeness unknown", False),
     ("archive", r"\.(?:7z(?:\.\d+)?|part\d+\.rar|rar)\b", "Archive in subject", False),
     ("recovery", r"\.par2\b", "Recovery file in subject", False),
     ("special_edition", r"\bspecial[ ._-]+edition\b", "Special edition indicated", False),
@@ -89,6 +92,10 @@ def analyze(book: dict, item: dict) -> dict:
     result = {"edition": "unknown", "edition_name": "", "requested_edition_match": False,
               "narrators": [], "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
     if book.get("kind") == "ebook":
+        formats = sorted({fmt.upper() for fmt in _EBOOK_FORMAT.findall(_without_work(raw, book))})
+        if len(formats) > 1:
+            result["indicators"].append({"code": "format_ambiguity", "label": "Multiple ebook formats named: " + " / ".join(formats),
+                                         "evidence": "Release name; the source format is retained and file contents are unverified"})
         return result
     found = _tags(_without_work(raw, book))
     requested = _tags(book.get("title") or "")
