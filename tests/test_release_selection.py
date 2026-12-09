@@ -345,3 +345,19 @@ async def test_further_user_examples_preserve_uncertainty_and_all_choices(releas
         assert 'possible_partial' in codes(partial['release_analysis'])
         assert partial['release_analysis']['automatic_ok'] is True
         assert all(not row.get('duplicate') for row in found)
+
+
+@pytest.mark.parametrize('technical', ['64-128 kbit/s','64-128 kbits/s','64-128 kb/s','24-48 kHz','24-48 MHz','24-48.1 kHz'])
+def test_technical_audio_ranges_are_not_series_packs(technical):
+    book={'title':'Dune','author':'Frank Herbert','kind':'audiobook','series':[{'title':'Dune','sequence':'1'}]}
+    result=analyze(f'Frank Herbert - Dune [{technical}] [MP3]',book=book)
+    assert 'collection' not in codes(result)
+    assert result['automatic_ok']
+
+
+@pytest.mark.parametrize('metadata',['64kbps MP3','64 kbps MP3','64 kbit/s MP3','VBR MP3','by William Gibson [M4B]'])
+def test_narrator_credit_stops_before_technical_or_author_suffixes(metadata):
+    book={**BOOK,'narrators':['Robertson Dean']}
+    result=analyze(f'William Gibson - Neuromancer read by Robertson Dean {metadata}',book=book)
+    assert result['narrators']==['Robertson Dean']
+    assert result['automatic_ok']
