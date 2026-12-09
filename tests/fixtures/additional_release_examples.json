@@ -1,0 +1,23 @@
+{
+ "project_hail_mary": {
+  "book":{"title":"Project Hail Mary","author":"Andy Weir","kind":"ebook","narrators":["Ray Porter"]},
+  "items":[
+   {"release":"Project Hail Mary by Andy Weir EPUB","indexer":"Knaben","protocol":"torrent","format":"EPUB","size":"9.4 MB","seeders":348,"posted":"2022-12-14"},
+   {"release":"Re: REQ (TIA) Andy Weir - Project Hail Mary - \"Weir, Andy - Project Hail Mary (R).epub\"","indexer":"DrunkenSlug","protocol":"usenet","format":"EPUB","size":"9.7 MB","seeders":null,"posted":"2026-11-12"},
+   {"release":"REQ: Project Hail Mary epub by Weir, Andy . Thanks to OP. - \"Project Hail Mary - Andy Weir;.azw3\"","indexer":"DrunkenSlug","protocol":"usenet","format":"EPUB","size":"11.8 MB","seeders":null,"posted":"2023-04-05"},
+   {"release":"Project Hail Mary by Andy Weir AZW3","indexer":"Knaben","protocol":"torrent","format":"AZW3","size":"4.6 MB","seeders":112,"posted":"2021-05-04"}
+  ]
+ },
+ "a_man_called_ove": {
+  "book":{"title":"A Man Called Ove","author":"Fredrik Backman","kind":"audiobook","narrators":["J. K. Simmons"]},
+  "items":[
+   {"release":"A Man Called Ove by Fredrik Backman [ENG / M4B]","indexer":"MyAnonamouse","protocol":"torrent","format":"M4B","size":"502.6 MB","seeders":432,"posted":"2021-04-16"},
+   {"release":"A Man Called Ove by Fredrik Backman [ENG / M4B]","indexer":"MyAnonamouse","protocol":"torrent","format":"M4B","size":"249.5 MB","seeders":106,"posted":"2016-02-10"},
+   {"release":"A Man Called Ove by Fredrik Backman [ENG / MP3]","indexer":"MyAnonamouse","protocol":"torrent","format":"MP3","size":"252.0 MB","seeders":164,"posted":"2015-03-25"},
+   {"release":"Fredrik Backman - A Man Called Ove.par2","indexer":"DrunkenSlug","protocol":"usenet","format":"","size":"157.7 MB","seeders":null,"posted":"2022-12-26"},
+   {"release":"As REQ Fredrik Backman - A Man Called Ove 7of8.mp3","indexer":"DrunkenSlug","protocol":"usenet","format":"MP3","size":"194.3 MB","seeders":null,"posted":"2019-07-03"},
+   {"release":"Fredrik Backman - A Man Called Ove (2014) MP3","indexer":"DrunkenSlug","protocol":"usenet","format":"MP3","size":"423.4 MB","seeders":null,"posted":"2016-02-21"},
+   {"release":"A Man Called Ove by Fredrik Backman [ENG / MP3]","indexer":"MyAnonamouse","protocol":"torrent","format":"MP3","size":"125.8 MB","seeders":6,"posted":"2019-12-29"}
+  ]
+ }
+}

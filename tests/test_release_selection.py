@@ -317,3 +317,31 @@ def test_series_range_requires_series_evidence_not_a_bitrate_range():
     single=analyze('Michael Connelly - The Black Echo [64-128 kbps]',book=BLACK_ECHO)
     assert 'collection' in codes(pack) and not pack['automatic_ok']
     assert 'collection' not in codes(single) and single['automatic_ok']
+
+
+@pytest.mark.parametrize('example,expected_count',[('project_hail_mary',4),('a_man_called_ove',7)])
+async def test_further_user_examples_preserve_uncertainty_and_all_choices(releases,monkeypatch,example,expected_count):
+    import json
+    from pathlib import Path
+    from narratarr.sources.prowlarr import tidy_title
+    fixture=json.loads((Path(__file__).parent/'fixtures/additional_release_examples.json').read_text())[example]
+    book=fixture['book']
+    config.update({'sabnzbd_url':'http://client','sabnzbd_api_key':'synthetic'})
+    monkeypatch.setattr(wanted,'ebook_indexers',lambda:wanted.get_source('prowlarr'))
+    for i,row in enumerate(fixture['items']):
+        releases.append(Details(url=f'https://example.org/{example}/{i}',title=tidy_title(row['release']),**row))
+    found=await wanted.find_releases(book)
+    assert len(found)==expected_count
+    assert wanted.best(found)['url']==f'https://example.org/{example}/0'
+    assert all(row['release_analysis']['narrators']==[] for row in found)
+    assert all(row['release_analysis']['narrator_match'] is False for row in found)
+    if book['kind']=='ebook':
+        assert {row['format'] for row in found}=={'EPUB','AZW3'}
+        mixed=next(r for r in found if r['url'].endswith('/2'))
+        assert 'format_ambiguity' in codes(mixed['release_analysis'])
+        assert all(row['release_analysis']['automatic_ok'] for row in found)
+    else:
+        partial=next(r for r in found if r['url'].endswith('/4'))
+        assert 'possible_partial' in codes(partial['release_analysis'])
+        assert partial['release_analysis']['automatic_ok'] is True
+        assert all(not row.get('duplicate') for row in found)
