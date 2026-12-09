@@ -386,3 +386,11 @@ def test_requested_summary_can_still_be_selected_deliberately():
                    book={'title':'A Promised Land: Summary','author':'Barack Obama','kind':'audiobook'})
     assert 'summary' in codes(result)
     assert result['automatic_ok']
+
+
+@pytest.mark.parametrize('kind',['audiobook','ebook'])
+def test_a_summary_cannot_substitute_for_the_requested_full_book(kind):
+    result=analyze('Blinkist summary: A Promised Land by Barack Obama [EPUB]',
+                   book={'title':'A Promised Land','author':'Barack Obama','kind':kind})
+    assert 'summary' in codes(result)
+    assert result['automatic_ok'] is False
