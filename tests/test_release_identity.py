@@ -1,0 +1,94 @@
+"""Generic release naming regressions; no private corpus names or source URLs."""
+import pytest
+
+from narratarr import release_analysis, wanted
+
+BOOK = {"title": "A Quiet Harbor", "author": "Lena Stone", "kind": "audiobook"}
+
+
+@pytest.mark.parametrize("title", [
+    "A Quiet Harbor and Earth", "Beyond A Quiet Harbor", "Exploring A Quiet Harbor",
+    "A Quiet Harbor: Winter", "A Quiet Harbor [Companion]", "A Quiet Harbor's Edge",
+])
+@pytest.mark.parametrize("structured", [False, True])
+def test_substring_similarity_does_not_establish_the_complete_work(title, structured):
+    item = {"title": title, "author": BOOK["author"]} if structured else {
+        "release": f"Lena Stone - {title} [ENG / M4B]"}
+    assert wanted.match(BOOK, item) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("title", ["A Quiet Harbor", "A Quiet Harbor: Summer"])
+def test_requested_subtitle_cannot_be_silently_discarded(title):
+    book = {**BOOK, "title": "A Quiet Harbor: Winter"}
+    assert wanted.match(book, {"title": title, "author": BOOK["author"]}) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("title", ["A Quiet Harbor", "Magnum Opus", "English", "1984", "PDF", "The Sample"])
+def test_title_words_are_protected_from_metadata_cleanup(title):
+    book = {**BOOK, "title": title}
+    assert wanted.match(book, {"release": f"{title} by Lena Stone [ENG / M4B] (2020)"}) == 100
+
+
+@pytest.mark.parametrize("suffix", ["[MP3]", "[M4B] [128 Kbps]", "(Unabridged) [MP3]", ".m4b"])
+def test_normal_release_metadata_does_not_reduce_work_match(suffix):
+    assert wanted.match(BOOK, {"release": f"Lena Stone - A Quiet Harbor {suffix}"}) == 100
+
+
+def test_unknown_bracket_words_remain_title_evidence():
+    result = release_analysis.analyze(BOOK, {"release": "A Quiet Harbor [Companion] by Lena Stone"})
+    assert "title_uncertain" in {i["code"] for i in result["indicators"]}
+    assert not result["automatic_ok"]
+
+
+@pytest.mark.parametrize("title,author", [
+    ("Преступление и наказание", "Фёдор Достоевский"),
+    ("雪国", "川端康成"), ("百年孤独", "加西亚 马尔克斯"),
+    ("Les Misérables", "Victor Hugo"),
+])
+def test_unicode_work_and_author_names_are_preserved(title, author):
+    book = {"title": title, "author": author}
+    assert wanted.match(book, {"title": title, "author": author}) == 100
+    assert wanted.match(book, {"release": f"{author} - {title} [MP3]"}) == 100
+    assert wanted.match(book, {"title": "An unrelated book", "author": author}) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("title", ["", "!!!"])
+def test_empty_normalized_titles_never_become_perfect_matches(title):
+    assert wanted.match({**BOOK, "title": title}, {"title": title, "author": BOOK["author"]}) == 0
+
+
+def test_short_title_is_not_matched_inside_an_unrelated_word():
+    book = {"title": "It", "author": "Stephen King"}
+    assert wanted.match(book, {"release": "Stephen King - Titan [MP3]"}) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("suffix", ["[Sample rate 44.1 kHz] [MP3]", "[sample-rate 48000 Hz] [FLAC]"])
+def test_sample_rate_is_technical_metadata_not_partial_content(suffix):
+    item = {"release": f"A Quiet Harbor by Lena Stone {suffix}"}
+    result = release_analysis.analyze(BOOK, item)
+    assert "partial" not in {i["code"] for i in result["indicators"]}
+    assert result["automatic_ok"]
+
+
+@pytest.mark.parametrize("suffix,code", [
+    ("BBC Drama", "adaptation"), ("Dramatization", "adaptation"),
+    ("Dramatisation", "adaptation"), ("Missing Part 16 of 17", "partial"),
+])
+def test_explicit_content_warnings_are_detected_without_title_specific_rules(suffix, code):
+    result = release_analysis.analyze(BOOK, {"release": f"A Quiet Harbor by Lena Stone [{suffix}] [MP3]"})
+    assert code in {i["code"] for i in result["indicators"]}
+    assert not result["automatic_ok"]
+
+
+@pytest.mark.parametrize("part", ["07.mp3", "Chapter 07.mp3", "07 of 08.mp3"])
+def test_track_filename_numbers_are_not_series_numbers(part):
+    book = {**BOOK, "series": [{"title": "Harbor Stories", "sequence": "1"}]}
+    item = {"release": f'Lena Stone - "A Quiet Harbor {part}"'}
+    assert wanted.match(book, item) == 100
+    assert release_analysis.analyze(book, item)["automatic_ok"]
+
+
+def test_explicit_series_conflict_is_preserved_beside_a_track_name():
+    book = {**BOOK, "series": [{"title": "Harbor Stories", "sequence": "1"}]}
+    item = {"release": 'Lena Stone - A Quiet Harbor Book 2 - "A Quiet Harbor 07.mp3"'}
+    assert wanted.match(book, item) < wanted.AUTO_MATCH
