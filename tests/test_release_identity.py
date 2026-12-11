@@ -92,3 +92,24 @@ def test_explicit_series_conflict_is_preserved_beside_a_track_name():
     book = {**BOOK, "series": [{"title": "Harbor Stories", "sequence": "1"}]}
     item = {"release": 'Lena Stone - A Quiet Harbor Book 2 - "A Quiet Harbor 07.mp3"'}
     assert wanted.match(book, item) < wanted.AUTO_MATCH
+
+
+def test_unknown_numbered_prefix_is_not_assumed_to_be_a_series():
+    item = {"release": "Lena Stone - Commentary Volume 1 - A Quiet Harbor [MP3]"}
+    assert wanted.match(BOOK, item) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("title", ["Narrator", "Narrator Bob", "Read by the Sea"])
+def test_requested_role_words_are_not_consumed_as_narrator_credits(title):
+    book = {**BOOK, "title": title}
+    assert wanted.match(book, {"release": f"{title} by Lena Stone [MP3]"}) == 100
+
+
+def test_numeric_subtitle_is_part_of_the_work_identity():
+    book = {**BOOK, "title": "A Quiet Harbor: 1984"}
+    assert wanted.match(book, {"title": "A Quiet Harbor", "author": BOOK["author"]}) < wanted.AUTO_MATCH
+
+
+def test_unrecognised_subtitle_words_do_not_become_technical_metadata():
+    item = {"title": "A Quiet Harbor: English", "author": BOOK["author"]}
+    assert wanted.match(BOOK, item) < wanted.AUTO_MATCH
