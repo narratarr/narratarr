@@ -113,3 +113,22 @@ def test_numeric_subtitle_is_part_of_the_work_identity():
 def test_unrecognised_subtitle_words_do_not_become_technical_metadata():
     item = {"title": "A Quiet Harbor: English", "author": BOOK["author"]}
     assert wanted.match(BOOK, item) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("word", ["Opus", "English", "Audio"])
+def test_bare_words_are_not_automatically_format_or_language_tags(word):
+    book = {**BOOK, "title": "Magnum"}
+    assert wanted.match(book, {"release": f"Lena Stone - Magnum {word}"}) < wanted.AUTO_MATCH
+
+
+def test_distinct_unicode_narrator_names_do_not_match_as_empty_strings():
+    book = {**BOOK, "narrators": ["张三"]}
+    result = release_analysis.analyze(book, {"release": "A Quiet Harbor by Lena Stone", "narrators": ["李四"]})
+    assert not result["narrator_match"]
+    assert not result["automatic_ok"]
+
+
+@pytest.mark.parametrize("numbers", ["Book 1 Book 2", "#1 #2"])
+def test_agreeing_number_cannot_hide_a_conflicting_series_number(numbers):
+    book = {**BOOK, "series": [{"title": "Harbor Stories", "sequence": "1"}]}
+    assert wanted.match(book, {"release": f"Lena Stone - A Quiet Harbor {numbers} [M4B]"}) < wanted.AUTO_MATCH
