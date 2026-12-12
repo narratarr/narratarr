@@ -13,6 +13,8 @@ A **Title match** score combines title/author similarity and series-number check
 It is not a probability or recording verification. A requested title appearing
 inside a longer name does not establish the same work: unresolved differences
 stay below the automatic-selection threshold and remain available manually.
+Primary-title similarity can retain a manual candidate whose subtitle differs;
+that retrieval fallback never establishes complete work identity.
 Canonical subtitles and bracketed title words are preserved; only recognized
 edition or catalog-known series qualifiers can be removed. Unicode names are
 preserved, and explicit book numbers are distinct from chapter/file numbers.
