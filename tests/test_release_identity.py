@@ -149,3 +149,26 @@ def test_exact_repeated_subjects_can_have_possible_duplicate_evidence_below_auto
     assert rows[0]["duplicate"]["kind"] == "possible"
     assert rows[0]["duplicate"] == rows[1]["duplicate"]
     assert not rows[2].get("duplicate")
+
+
+@pytest.mark.parametrize("word", ["1984", "Opus", "English"])
+def test_bracketed_catalog_title_words_are_preserved(word):
+    book = {**BOOK, "title": f"A Quiet Harbor ({word})"}
+    assert wanted.match(book, {"title": "A Quiet Harbor", "author": BOOK["author"]}) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("spacing", [" ", " " * 5000])
+def test_narrator_credit_whitespace_is_canonical(spacing):
+    book = {**BOOK, "narrators": ["Reader Surname"]}
+    result = release_analysis.analyze(book, {"release": f"A Quiet Harbor narrated by Reader{spacing}Surname [MP3]"})
+    assert result["narrators"] == ["Reader Surname"]
+    assert result["narrator_match"]
+
+
+@pytest.mark.parametrize("structured,expected", [(False, "name"), (True, "source")])
+def test_narrator_hints_retain_their_provenance(structured, expected):
+    item = {"release": "A Quiet Harbor read by Lena Stone [MP3]"}
+    if structured:
+        item["narrators"] = ["Lena Stone"]
+    result = release_analysis.analyze(BOOK, item)
+    assert result["narrator_evidence"] == expected

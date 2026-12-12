@@ -86,3 +86,15 @@ test('source options share friendly labels with rows', () => {
   assert.match(html,/<option value="librivox"[^>]*>LibriVox<\/option>/);
   assert.match(html,/Recommended/);
 });
+
+test('hints visibly distinguish source narrator metadata from release-name text', () => {
+  for (const [evidence,label] of [['source','Source lists narrator'],['name','Name credits narrator']]) {
+    const html=render([{url:'one',title:'Book',source:'prowlarr',match:84,usable:true,
+      release_analysis:{edition:'unknown',narrators:['Reader'],narrator_evidence:evidence,
+        automatic_ok:false,reasons:['Complete title needs review'],
+        indicators:[{label:'Check the complete title',evidence:'Listing title'}]}}]);
+    assert.ok(html.includes(label));
+    assert.match(html,/Release-name hints/);
+    assert.match(html,/Review this release/);
+  }
+});
