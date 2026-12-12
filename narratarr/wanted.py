@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 
 from rapidfuzz import fuzz
 
-from . import audible, config, db, downloaders, ebooks, languages, notify, release_analysis
+from . import audible, config, db, downloaders, ebooks, languages, notify, release_analysis, release_titles
 from .search import clean_title, normalize
 from .sources import CATALOGS, ProwlarrError, TorznabError, ebook_indexers, ebook_torznab, get_source
 
@@ -86,6 +86,8 @@ def _number_cap(book: dict, item: dict, title: str) -> int:
     own = re.findall(r"\d+", title)
     if any(n not in words for n in own):
         return 70
+    raw = release_titles.without_track_numbers(raw)
+    words = release_titles.normalize(raw).split()
     found = {_number(a or b) for a, b in _MARKER.findall(raw)}
     tw = title.split()
     for i in range(len(words) - len(tw)):
@@ -102,25 +104,29 @@ def _number_cap(book: dict, item: dict, title: str) -> int:
     if not found:
         return 100
     if want:
-        return 100 if want in found else 70
+        return 100 if found <= {want} else 70
     return 100 if found <= {"1"} else 80
 
 
 def match(book: dict, item: dict) -> int:
-    """0-100: how sure we are that a search result is this book."""
-    title = normalize(main_title(book["title"]))
-    author = normalize(first_author(book["author"]))
+    """Title/author similarity; unresolved complete-title matches require review."""
+    evidence = release_titles.assess(book, item)
+    title = evidence["title"]
+    if not title:
+        return 0
+    author = release_titles.normalize(first_author(book["author"]))
+    t = evidence["similarity"]
     if item.get("author"):
-        t = fuzz.token_set_ratio(title, normalize(main_title(item["title"])))
-        a = fuzz.token_set_ratio(author, normalize(item["author"])) if author else 50
+        a = fuzz.token_set_ratio(author, release_titles.normalize(item["author"])) if author else 50
     else:  # Prowlarr releases are just a name: "Author - Title (Year) [M4B]"
-        text = normalize(item.get("release") or item.get("title") or "")
-        t = fuzz.partial_ratio(title, text) if len(title) >= 4 else fuzz.token_set_ratio(title, text)
+        text = release_titles.normalize(item.get("release") or item.get("title") or "")
         surname = author.split()[-1] if author else ""
         a = 100 if surname and surname in text.split() else fuzz.partial_ratio(author, text) if author else 50
     if t < 70:
         return round(t * 0.6)
     score = min(round(0.7 * t + 0.3 * a), _number_cap(book, item, title))
+    if evidence["review"]:
+        score = min(score, AUTO_MATCH - 1)
     return min(score, 75) if author and a < 75 else score  # the right title by someone else isn't a match
 
 

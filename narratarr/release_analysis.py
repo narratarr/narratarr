@@ -10,21 +10,21 @@ import re
 from collections import defaultdict
 from urllib.parse import parse_qs, urlparse
 
-from . import ebooks
-from .search import normalize
+from . import ebooks, release_titles
+from .release_titles import normalize
 
 _EBOOK_FORMAT = re.compile(r"\b(?:" + "|".join(sorted(ebooks.FORMATS, key=len, reverse=True)) + r")\b", re.I)
 _TECHNICAL_UNIT = re.compile(r"\s*(?:[kmgt]?b(?:its?)?(?:ps|/s)?|[km]?hz)\b", re.I)
 
 # Tags are read outside the book's own title/author, just as languages are.
 _RULES = (
-    ("adaptation", r"\b(?:radio[ ._-]+drama|dramati[sz]ed(?:[ ._-]+adaptation)?|audio[ ._-]+drama|graphic[ ._-]*audio)\b", "Adaptation indicated", True),
+    ("adaptation", r"\b(?:(?:bbc[ ._-]+)?radio[ ._-]+drama|bbc[ ._-]+drama|dramati[sz](?:ed|ation)(?:[ ._-]+adaptation)?|audio[ ._-]+drama|graphic[ ._-]*audio)\b", "Adaptation indicated", True),
     ("full_cast", r"\bfull[ ._-]+cast\b", "Full cast indicated", True),
     ("abridged", r"\babridged\b", "Abridged indicated", True),
     ("unabridged", r"\bunabridged\b", "Unabridged indicated", False),
     ("sequel", r"\bsequels?\b", "Sequel content indicated", True),
     ("collection", r"\b(?:omnibus|box[ ._-]*set|collection|books?\s+\d+\s*[-–&]\s*\d+|trilog(?:y|ie))\b", "Collection indicated", True),
-    ("partial", r"\b(?:sample|preview|incomplete)\b", "Partial content indicated", True),
+    ("partial", r"\b(?:sample(?![ ._-]+rate)|preview|incomplete|missing[ ._-]+(?:part|chapter|track)s?)\b", "Partial content indicated", True),
     ("possible_partial", r"\b(?:cd|disc)\s*\d+\b|\b\d{1,3}\s*of\s*\d{1,3}(?=\.(?:mp3|m4[ab]|flac)\b)", "Numbered part: completeness unknown", False),
     ("archive", r"\.(?:7z(?:\.\d+)?|part\d+\.rar|rar)\b", "Archive in subject", False),
     ("recovery", r"\.par2\b", "Recovery file in subject", False),
@@ -93,6 +93,10 @@ def analyze(book: dict, item: dict) -> dict:
     raw = item.get("release") or item.get("title") or ""
     result = {"edition": "unknown", "edition_name": "", "requested_edition_match": False,
               "narrators": [], "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
+    if release_titles.assess(book, item)["review"]:
+        result["indicators"].append({"code": "title_uncertain", "label": "Check the complete title",
+                                     "evidence": "Listing title contains unresolved differences from the requested work"})
+        result["reasons"].append("Complete title needs review")
     found = _tags(_without_work(raw, book))
     requested = _tags(book.get("title") or "")
     if book.get("kind") == "ebook":
@@ -122,8 +126,10 @@ def analyze(book: dict, item: dict) -> dict:
     wanted = book.get("narrators") or []
     have = result["narrators"]
     if isinstance(wanted, list) and wanted and have:
-        result["narrator_match"] = {normalize(n) for n in wanted} == {normalize(n) for n in have}
-        if not result["narrator_match"]:
+        wanted_names = {normalize(n) for n in wanted if isinstance(n, str) and normalize(n)}
+        have_names = {normalize(n) for n in have if isinstance(n, str) and normalize(n)}
+        result["narrator_match"] = bool(wanted_names and have_names and wanted_names == have_names)
+        if wanted_names and have_names and not result["narrator_match"]:
             result["reasons"].append("Different narrator indicated")
             result["indicators"].append({"code": "narrator_conflict", "label": "Different narrator indicated", "evidence": "Catalog narrators compared with release narrator names"})
     result["automatic_ok"] = not result["reasons"]
@@ -153,7 +159,7 @@ def annotate_duplicates(items: list[dict]) -> None:
     title/author match and the same known format. Hashes prove a shared torrent
     payload, not which narrator/edition that payload contains.
     """
-    hashes, fingerprints = defaultdict(list), defaultdict(list)
+    hashes, fingerprints, subjects = defaultdict(list), defaultdict(list), defaultdict(list)
     for item in items:
         item.pop("duplicate", None)
         item["duplicates"] = []
@@ -162,7 +168,15 @@ def annotate_duplicates(items: list[dict]) -> None:
         fmt, size = (item.get("format") or "").upper(), item.get("size") or ""
         if fmt and size and item.get("match", 0) >= 95:
             fingerprints[(fmt, size, item.get("protocol") or "")].append(item)
-    for groups, kind in ((hashes, "hash"), (fingerprints, "possible")):
+        if fmt and size and (subject := normalize(item.get("release") or "")):
+            subjects[(subject, fmt, size, item.get("protocol") or "")].append(item)
+    possible = dict(fingerprints)
+    for key, group in subjects.items():
+        # These rows already share format, size and protocol. If all have a
+        # strong title score, the broader fingerprint group already covers them.
+        if len(group) > 1 and not all(i.get("match", 0) >= 95 for i in group):
+            possible[key] = group
+    for groups, kind in ((hashes, "hash"), (possible, "possible")):
         number = 0
         for group in groups.values():
             if len(group) < 2:
