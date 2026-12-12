@@ -109,13 +109,15 @@ def requested_title(book: dict) -> str:
 
 
 def _author_names(book: dict) -> tuple[str, ...]:
-    author = normalize(re.split(r",|&| and ", book.get("author") or "", maxsplit=1)[0])
-    words = author.split()
-    names = [author]
-    if len(words) > 1:
-        names.append(" ".join([words[-1], *words[:-1]]))
-        if all(len(w) == 1 for w in words[:-1]):
-            names.append("".join(words[:-1]) + " " + words[-1])
+    names = []
+    for value in re.split(r",|&| and ", book.get("author") or ""):
+        author = normalize(value)
+        words = author.split()
+        names.append(author)
+        if len(words) > 1:
+            names.append(" ".join([words[-1], *words[:-1]]))
+            if all(len(w) == 1 for w in words[:-1]):
+                names.append("".join(words[:-1]) + " " + words[-1])
     return tuple(n for n in names if n)
 
 
@@ -140,14 +142,18 @@ def _author_credit_metadata(raw: str, book: dict, title: str) -> str:
     if "by" in title.split():
         return raw  # preserve intrinsic role words in canonical titles
     authors = [name.split() for name in _author_names(book)]
+    def known_person(person):
+        return any(person == author or (len(person) <= 5 and len(author) >= 2 and len(person) >= 2
+                   and person[0] == author[0] and person[-1] == author[-1]
+                   and all(len(word) == 1 or word in author[1:-1] for word in person[1:-1])) for author in authors)
     def credit(match):
-        text = match[1]
+        # Canonicalize before delimiter matching: repeated whitespace must not
+        # create quadratic regex work. The original listing is never rewritten.
+        text = " ".join(match[1].split())
         end = _AUTHOR_END.search(text)
         stop = end.start() if end else len(text)
         people = [normalize(p).split() for p in re.split(r",|&|\band\b", text[:stop], flags=re.I)]
-        known = any(person == author or (len(person) <= 5 and len(author) >= 2 and len(person) >= 2
-                    and person[0] == author[0] and person[-1] == author[-1]) for person in people for author in authors)
-        if known and all(1 <= len(person) <= 6 and all(word.isalpha() for word in person) for person in people):
+        if people and all(known_person(person) for person in people):
             return " " + text[stop:]
         return match[0]
     return _AUTHOR_CREDIT.sub(credit, raw)
