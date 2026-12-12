@@ -145,6 +145,24 @@ async def test_best_uses_real_title_score_before_format_and_seeders(releases):
     assert rows[0]["url"] == "strong"
 
 
+@pytest.mark.parametrize("structured", [False, True])
+async def test_uncertain_subtitle_variants_remain_manual_candidates(releases, structured):
+    book = {"title": "A Quiet Harbor: Ships and Trade Across the Northern Coast",
+            "author": "Lena Stone", "kind": "audiobook"}
+    title = "A Quiet Harbor: The Forgotten Lives of Sailors and Their Families"
+    releases.append(Details(url="manual-variant", title=title,
+                            release="" if structured else f"Lena Stone - {title} [M4B]",
+                            author="Lena Stone" if structured else "", format="M4B", protocol="torrent"))
+    releases.append(Details(url="unrelated", title="Gardening With Roses", author="Other Author",
+                            format="M4B", protocol="torrent"))
+    found = await wanted.find_releases(book)
+    assert [row["url"] for row in found] == ["manual-variant"]
+    assert 60 <= found[0]["match"] < wanted.AUTO_MATCH
+    assert found[0]["release_analysis"]["automatic_ok"] is False
+    assert "title_uncertain" in codes(found[0]["release_analysis"])
+    assert wanted.best(found) is None
+
+
 def test_api_filters_can_reach_results_after_sixty(releases):
     releases.extend(Details(url=f"https://example.org/{i}", title="Neuromancer", release="Neuromancer - William Gibson", format="MP3", protocol="torrent") for i in range(65))
     releases.append(Details(url="https://example.org/m4b", title="Neuromancer", release="Neuromancer - William Gibson", format="M4B", protocol="torrent", seeders=0))
