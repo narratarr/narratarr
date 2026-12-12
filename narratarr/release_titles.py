@@ -215,7 +215,7 @@ def _comparison(title: str, candidate: str) -> dict:
     if len(title) >= 4 or _phrase(title).search(candidate):
         similarity = max(similarity, fuzz.partial_ratio(title, candidate))
     return {"title": title, "candidate": candidate, "similarity": similarity,
-            "exact": exact, "review": not exact and similarity >= 70}
+            "exact": exact, "review": not exact}
 
 
 def without_track_numbers(raw: str) -> str:

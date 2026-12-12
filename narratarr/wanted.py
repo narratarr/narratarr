@@ -122,10 +122,19 @@ def match(book: dict, item: dict, *, title_evidence: dict | None = None) -> int:
         text = release_titles.normalize(item.get("release") or item.get("title") or "")
         surname = author.split()[-1] if author else ""
         a = 100 if surname and surname in text.split() else fuzz.partial_ratio(author, text) if author else 50
-    if t < 70:
-        return round(t * 0.6)
+    retrieval_only = t < 70
+    if retrieval_only:
+        # Search uses the primary title. Keep its plausible results available
+        # manually when a subtitle differs, without accepting that work identity.
+        primary = release_titles.normalize(main_title(book["title"]))
+        candidate = release_titles.normalize(main_title(item.get("title") or "")) if item.get("author") else text
+        similarity = (fuzz.token_set_ratio(primary, candidate) if item.get("author") or len(primary) < 4
+                      else fuzz.partial_ratio(primary, candidate)) if primary else 0
+        if similarity < 70:
+            return round(t * 0.6)
+        t = similarity
     score = min(round(0.7 * t + 0.3 * a), _number_cap(book, item, title))
-    if evidence["review"]:
+    if retrieval_only or evidence["review"]:
         score = min(score, AUTO_MATCH - 1)
     return min(score, 75) if author and a < 75 else score  # the right title by someone else isn't a match
 
