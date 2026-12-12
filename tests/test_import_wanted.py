@@ -131,7 +131,9 @@ AUDIBLE_BOOK = {
 
 def test_match_scores():
     book = {"title": "The Final Empire", "author": "Brandon Sanderson"}
-    assert wanted.match(book, {"release": "Brandon Sanderson - Mistborn 01 - The Final Empire (2008) [M4B]"}) >= 90
+    scene = {"release": "Brandon Sanderson - Mistborn 01 - The Final Empire (2008) [M4B]"}
+    assert 60 <= wanted.match(book, scene) < wanted.AUTO_MATCH  # an unknown prefix needs review
+    assert wanted.match({**book, "series": [{"title": "Mistborn", "sequence": "1"}]}, scene) >= 90
     assert wanted.match(book, {"release": "Brandon Sanderson - The Well of Ascension [M4B]"}) < 60
     assert wanted.match(book, {"release": "The Final Empire by Some Other Person"}) < wanted.AUTO_MATCH
     assert wanted.match(book, {"title": "The Final Empire", "author": "Brandon Sanderson"}) == 100

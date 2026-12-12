@@ -49,7 +49,8 @@ def test_subject_warnings_do_not_claim_a_bad_payload(name, code):
 
 
 def test_numbered_book_in_a_series_is_not_a_collection():
-    result = analyze('William Gibson - Sprawl Trilogy 01 - Neuromancer (2021) [MP3]')
+    result = analyze('William Gibson - Sprawl Trilogy 01 - Neuromancer (2021) [MP3]',
+                     book={**BOOK, "series": [{"title": "Sprawl Trilogy", "sequence": "1"}]})
     assert "collection" not in codes(result)
     assert result["automatic_ok"] is True
 
@@ -339,7 +340,13 @@ async def test_further_user_examples_preserve_uncertainty_and_all_choices(releas
         assert {row['format'] for row in found}=={'EPUB','AZW3'}
         mixed=next(r for r in found if r['url'].endswith('/2'))
         assert 'format_ambiguity' in codes(mixed['release_analysis'])
-        assert all(row['release_analysis']['automatic_ok'] for row in found)
+        assert all(row['release_analysis']['automatic_ok'] for row in found if row['url'].endswith(('/0','/3')))
+        # Preserve opaque request chatter and the original selection identity.
+        # It is title uncertainty, rather than the format warning, that needs review.
+        for row in found:
+            if row['url'].endswith(('/1','/2')):
+                assert 'title_uncertain' in codes(row['release_analysis'])
+                assert row['match'] < wanted.AUTO_MATCH
     elif example=='a_man_called_ove':
         partial=next(r for r in found if r['url'].endswith('/4'))
         assert 'possible_partial' in codes(partial['release_analysis'])

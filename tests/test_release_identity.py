@@ -132,3 +132,20 @@ def test_distinct_unicode_narrator_names_do_not_match_as_empty_strings():
 def test_agreeing_number_cannot_hide_a_conflicting_series_number(numbers):
     book = {**BOOK, "series": [{"title": "Harbor Stories", "sequence": "1"}]}
     assert wanted.match(book, {"release": f"Lena Stone - A Quiet Harbor {numbers} [M4B]"}) < wanted.AUTO_MATCH
+
+
+def test_empty_normalized_narrator_values_remain_unknown():
+    result = release_analysis.analyze({**BOOK, "narrators": ["???"]},
+                                     {"release": "A Quiet Harbor by Lena Stone", "narrators": ["!!!"]})
+    assert not result["narrator_match"]
+    assert result["automatic_ok"]
+
+
+def test_exact_repeated_subjects_can_have_possible_duplicate_evidence_below_auto_threshold():
+    rows = [{"url": str(n), "release": "Lena Stone - Harbor Stories 01 - A Quiet Harbor",
+             "format": "MP3", "size": "400 MB", "protocol": "usenet", "match": 84} for n in range(2)]
+    rows.append({**rows[0], "url": "other", "release": "A Different Novel by Lena Stone"})
+    release_analysis.annotate_duplicates(rows)
+    assert rows[0]["duplicate"]["kind"] == "possible"
+    assert rows[0]["duplicate"] == rows[1]["duplicate"]
+    assert not rows[2].get("duplicate")
