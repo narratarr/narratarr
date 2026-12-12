@@ -188,7 +188,8 @@ def test_intrinsic_re_prefix_survives_subject_envelope_cleanup():
 
 @pytest.mark.parametrize("credits", ["Jo North, Lena Stone", "Lena Stone, Jo North", "Lena M. Stone"])
 def test_explicit_author_credit_lists_are_not_extra_title_words(credits):
-    assert wanted.match(BOOK, {"release": f"A Quiet Harbor by {credits} [MP3]"}) == 100
+    book = {**BOOK, "author": "Lena Stone, Jo North"}
+    assert wanted.match(book, {"release": f"A Quiet Harbor by {credits} [MP3]"}) == 100
 
 
 @pytest.mark.parametrize("tags", ["[ENG / DOC PDF]", "(Unabr - FLAC [2020])", "[MP3 Subtitles]", "(illus) (EPUB)"])
@@ -198,3 +199,10 @@ def test_delimited_document_and_recording_metadata_does_not_change_identity(tags
 
 def test_unknown_text_after_an_author_is_still_reviewed():
     assert wanted.match(BOOK, {"release": "A Quiet Harbor by Lena Stone Companion"}) < wanted.AUTO_MATCH
+
+
+@pytest.mark.parametrize("credit", ["Lena Stone and Commentary", "Lena Stone and Critical Commentary",
+                                    "Lena Stone, An Analysis", "Lena Critical Commentary Stone", "Lena Stone and Jo North"])
+def test_unknown_credit_words_are_not_assumed_to_be_catalog_coauthors(credit):
+    item = {"release": f"A Quiet Harbor by {credit} [MP3]"}
+    assert wanted.match(BOOK, item) < wanted.AUTO_MATCH
