@@ -79,10 +79,13 @@ def requested_title(book: dict) -> str:
     title = str(book.get("title") or "")
     names = _series_names(book)
     original = title
-    title = re.sub(r"[\[(]([^\[\]()]+)[\])]", lambda m: " " if not _metadata(m[1], names, delimited=True) else m[0], title)
+    def qualifier(text):
+        normalized = normalize(text)
+        return not _metadata(text, names, delimited=True) and (
+            _QUALIFIER.search(normalized) or any(_phrase(name).search(normalized) for name in names))
+    title = re.sub(r"[\[(]([^\[\]()]+)[\])]", lambda m: " " if qualifier(m[1]) else m[0], title)
     parts = re.split(r"\s*:\s*", title)
-    while len(parts) > 1 and not _metadata(parts[-1], names, delimited=True) and (
-            _QUALIFIER.search(normalize(parts[-1])) or normalize(parts[-1]) in names):
+    while len(parts) > 1 and qualifier(parts[-1]):
         parts.pop()
     while len(parts) > 1 and normalize(parts[0]) in names:
         parts.pop(0)

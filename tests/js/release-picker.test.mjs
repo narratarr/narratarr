@@ -92,7 +92,7 @@ test('hints visibly distinguish source narrator metadata from release-name text'
     const html=render([{url:'one',title:'Book',source:'prowlarr',match:84,usable:true,
       release_analysis:{edition:'unknown',narrators:['Reader'],narrator_evidence:evidence,
         automatic_ok:false,reasons:['Complete title needs review'],
-        indicators:[{label:'Check the complete title',evidence:'Listing title'}]}}]);
+        indicators:[{label:'Adaptation indicated',evidence:'Release name'}]}}]);
     assert.ok(html.includes(label));
     assert.match(html,/Release-name hints/);
     assert.match(html,/Review this release/);

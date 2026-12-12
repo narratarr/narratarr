@@ -4383,14 +4383,18 @@ function releasesHTML(res) {
       const flag = r.failed ? `<span class="rel-flag bad" title="${esc(r.failed)}">${I.alert}Failed before</span>`
         : r.turned_down ? `<span class="rel-flag" title="Turned down for this book. Automatic search won’t pick it again.">Turned down</span>` : "";
       const analysis = r.release_analysis;
-      const indicators = analysis?.indicators?.map(a => `<span title="${esc(a.evidence)}">${esc(a.label)}</span>`) || [];
+      const hints = analysis?.indicators || [];
+      const hint = a => `<span title="${esc(a.evidence)}">${esc(a.label)}</span>`;
+      const nameHints = hints.filter(a => a.evidence?.startsWith("Release name"));
+      const indicators = hints.filter(a => !a.evidence?.startsWith("Release name")).map(hint);
+      if (nameHints.length) indicators.push(`<span>Release-name hints: ${nameHints.map(hint).join(" · ")}</span>`);
       if (analysis && !isEbook(drawerBook())) {
         if (analysis.edition === "unknown" && !analysis.edition_name) indicators.unshift("Edition unknown");
-        if (analysis.narrators?.length) indicators.unshift(`Narrator: ${esc(analysis.narrators.join(", "))}`);
+        if (analysis.narrators?.length) indicators.unshift(`${analysis.narrator_evidence === "source" ? "Source lists narrator" : analysis.narrator_evidence === "name" ? "Name credits narrator" : "Narrator indicated"}: ${esc(analysis.narrators.join(", "))}`);
       }
       for (const duplicate of r.duplicates || (r.duplicate ? [r.duplicate] : [])) indicators.push(`<span title="${duplicate.kind === "hash" ? "Matching torrent info hash; recording edition remains unverified." : "Similar title match, format and displayed size; content has not been verified."}">${duplicate.kind === "hash" ? "Same torrent" : "Possible duplicate"} #${esc(duplicate.group.split("-").pop())} · ${duplicate.count} results</span>`);
       const manual = analysis?.automatic_ok === false
-        ? `<small class="rel-review" title="${esc(analysis.reasons.join("; "))}">Check recording: ${esc(analysis.reasons.join(" · "))}. Automatic search skips this release.</small>` : "";
+        ? `<small class="rel-review" title="${esc(analysis.reasons.join("; "))}">Review this release: ${esc(analysis.reasons.join(" · "))}. Automatic search skips this release.</small>` : "";
       const dim = r.failed || r.turned_down ? "spent" : r.language_ok === false ? "other-lang" : "";
       return `<div class="rel ${dim}" ${r.language_ok === false && !dim.includes("spent") ? 'title="Not in your languages: automatic search skips it, but you can still grab it"' : ""}>
         <div class="rel-main"><b title="${esc(r.release || r.title)}">${esc(r.release || r.title)}</b>

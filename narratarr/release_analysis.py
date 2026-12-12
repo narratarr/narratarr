@@ -58,12 +58,13 @@ def _tags(text: str) -> set[str]:
 def _narrators(item: dict, raw: str) -> list[str]:
     names = item.get("narrators") or []
     if isinstance(names, list) and names:
-        return [n.strip() for n in names if isinstance(n, str) and n.strip()]
+        return [" ".join(n.split()) for n in names if isinstance(n, str) and n.strip()]
     # Never guess from an author field or a bare name. Stop at edition/format delimiters.
     match = re.search(r"\b(?:read(?:\s+aloud)?\s+by|narrated\s+by|narrators?(?:\s*:\s*|\s+))\s*([^\[\]()\n]+)", raw, re.I)
     if not match:
         return []
-    name = re.split(r"\s+by\s+|\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac|vbr|cbr)\b|\b\d{1,4}(?:\.\d+)?\s*(?:kbps|kbits?/s|kb/s|khz)\b", match[1], maxsplit=1, flags=re.I)[0].strip(" ,.;")
+    credit = " ".join(match[1].split())
+    name = re.split(r"\s+by\s+|\s+[-–|]\s+|\b(?:unabridged|abridged|mp3|m4b|m4a|flac|vbr|cbr)\b|\b\d{1,4}(?:\.\d+)?\s*(?:kbps|kbits?/s|kb/s|khz)\b", credit, maxsplit=1, flags=re.I)[0].strip(" ,.;")
     name = re.sub(r"\s+(?:19|20)\d{2}\b.*$", "", name).strip()
     return [n.strip(" ,.;") for n in re.split(r"\s*(?:,|;|&|\band\b)\s*", name, flags=re.I) if n.strip(" ,.;")]
 
@@ -92,7 +93,7 @@ def _series_collection(book: dict, raw: str) -> bool:
 def analyze(book: dict, item: dict) -> dict:
     raw = item.get("release") or item.get("title") or ""
     result = {"edition": "unknown", "edition_name": "", "requested_edition_match": False,
-              "narrators": [], "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
+              "narrators": [], "narrator_evidence": "", "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
     if release_titles.assess(book, item)["review"]:
         result["indicators"].append({"code": "title_uncertain", "label": "Check the complete title",
                                      "evidence": "Listing title contains unresolved differences from the requested work"})
@@ -111,6 +112,9 @@ def analyze(book: dict, item: dict) -> dict:
         if _series_collection(book, book.get("title") or ""):
             requested.add("collection")
         result["narrators"] = _narrators(item, _without_work(raw, {"title": book.get("title")}))
+        if result["narrators"]:
+            result["narrator_evidence"] = "source" if isinstance(item.get("narrators"), list) and any(
+                isinstance(n, str) and n.strip() for n in item["narrators"]) else "name"
         if "special_edition" in found:
             result["edition_name"] = "Special Edition"
             result["requested_edition_match"] = "special_edition" in requested
@@ -131,7 +135,8 @@ def analyze(book: dict, item: dict) -> dict:
         result["narrator_match"] = bool(wanted_names and have_names and wanted_names == have_names)
         if wanted_names and have_names and not result["narrator_match"]:
             result["reasons"].append("Different narrator indicated")
-            result["indicators"].append({"code": "narrator_conflict", "label": "Different narrator indicated", "evidence": "Catalog narrators compared with release narrator names"})
+            result["indicators"].append({"code": "narrator_conflict", "label": "Different narrator indicated",
+                                         "evidence": "Requested narrators compared with " + ("source metadata" if result["narrator_evidence"] == "source" else "release-name credits")})
     result["automatic_ok"] = not result["reasons"]
     return result
 
