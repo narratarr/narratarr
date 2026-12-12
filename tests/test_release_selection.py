@@ -248,11 +248,11 @@ async def test_large_search_yields_to_other_requests_during_matching(releases, m
     original = release_analysis.analyze
     observed = []
     ticks = []
-    def inspect(book, item):
+    def inspect(book, item, **kwargs):
         if not observed:
             asyncio.get_running_loop().call_soon(lambda: ticks.append(True))
         observed.append(bool(ticks))
-        return original(book, item)
+        return original(book, item, **kwargs)
     monkeypatch.setattr(release_analysis, 'analyze', inspect)
     assert len(await wanted.find_releases(BOOK)) == 200
     assert observed[0] is False

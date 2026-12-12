@@ -108,9 +108,9 @@ def _number_cap(book: dict, item: dict, title: str) -> int:
     return 100 if found <= {"1"} else 80
 
 
-def match(book: dict, item: dict) -> int:
+def match(book: dict, item: dict, *, title_evidence: dict | None = None) -> int:
     """Title/author similarity; unresolved complete-title matches require review."""
-    evidence = release_titles.assess(book, item)
+    evidence = release_titles.assess(book, item) if title_evidence is None else title_evidence
     title = evidence["title"]
     if not title:
         return 0
@@ -179,9 +179,10 @@ async def find_releases(book: dict) -> list[dict]:
             item = {**listing.to_dict(), "source": name}
             if release_kind(item) not in ("", kind):
                 continue  # an indexer filed it under the wrong category
-            item["match"] = match(book, item)
+            title_evidence = release_titles.assess(book, item)
+            item["match"] = match(book, item, title_evidence=title_evidence)
             item["usable"] = usable(item, s)
-            item["release_analysis"] = release_analysis.analyze(book, item)
+            item["release_analysis"] = release_analysis.analyze(book, item, title_evidence=title_evidence)
             # What language it's in, from the source or the release name (the book's own words don't count).
             item["language"] = languages.name(item.get("language")) or languages.detect(
                 item.get("release") or item.get("title") or "", ignore=f"{book['title']} {book['author']}")

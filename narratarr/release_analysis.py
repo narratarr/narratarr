@@ -90,11 +90,12 @@ def _series_collection(book: dict, raw: str) -> bool:
     return False
 
 
-def analyze(book: dict, item: dict) -> dict:
+def analyze(book: dict, item: dict, *, title_evidence: dict | None = None) -> dict:
     raw = item.get("release") or item.get("title") or ""
     result = {"edition": "unknown", "edition_name": "", "requested_edition_match": False,
               "narrators": [], "narrator_evidence": "", "narrator_match": False, "indicators": [], "automatic_ok": True, "reasons": []}
-    if release_titles.assess(book, item)["review"]:
+    title_evidence = release_titles.assess(book, item) if title_evidence is None else title_evidence
+    if title_evidence["review"]:
         result["indicators"].append({"code": "title_uncertain", "label": "Check the complete title",
                                      "evidence": "Listing title contains unresolved differences from the requested work"})
         result["reasons"].append("Complete title needs review")

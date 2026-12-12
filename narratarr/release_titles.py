@@ -15,7 +15,8 @@ from rapidfuzz import fuzz
 from . import ebooks, languages
 
 _FORMATS = {"m4b", "mp3", "flac", "aac", "m4a", "ogg", "opus", *map(str.lower, ebooks.FORMATS)}
-_META_WORDS = _FORMATS | {"audiobook", "audiobooks", "ebook", "audio", "unabridged", "abridged", "cbr", "vbr", "stereo", "mono", "retail"}
+_META_WORDS = _FORMATS | {"doc", "docx", "rtf", "txt", "html", "htm", "unabr", "subtitles", "illus", "illustrated",
+                         "audiobook", "audiobooks", "ebook", "audio", "unabridged", "abridged", "cbr", "vbr", "stereo", "mono", "retail"}
 _BARE_WORDS = {"mp3", "m4b", "m4a", "flac", "epub", "pdf", "azw3", "azw", "mobi", "djvu", "cbz", "cbr", "unabridged", "abridged", "vbr"}
 _META_PHRASES = re.compile(
     r"\b(?:special edition|(?:\d+(?:st|nd|rd|th) )?anniversary edition|"
@@ -30,11 +31,26 @@ _BOOK_NUMBER = re.compile(r"\b(?:book|bk|vol|volume) ?\d+\b")
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _ARCHIVE = re.compile(r"\b(?:par2|rar|7z)(?: \d+)?\b")
 _TRACK = re.compile(r"\b(?:(?:chapter|track|part|disc|cd)\s*)?\d{1,3}(?:\s*(?:of|/)\s*\d{1,3})?(?=\s*\.(?:mp3|m4b|m4a|flac|ogg|aac|opus)\b)", re.I)
+_GROUP = re.compile(r"[\[(]([^\[\]()]+)[\])]")
+_ENVELOPE = re.compile(r"^\s*(?:re|req|as\s*req|tia)\b[\W_]*", re.I)
+_EXTENSION = re.compile(r"\.(?:" + "|".join(sorted(_FORMATS | {"nzb"}, key=len, reverse=True)) + r")(?!\w)", re.I)
+_AUTHOR_CREDIT = re.compile(r"\bby\s+([^\[\]()\n]+)", re.I)
+_AUTHOR_END = re.compile(r"\s+[-–|]\s+|\b(?:mp3|m4b|m4a|flac|epub|pdf|azw3|mobi)\b", re.I)
 
 
 def normalize(text: str) -> str:
     """Fold case/diacritics without erasing non-Latin letters."""
-    text = unicodedata.normalize("NFKD", str(text or "")).casefold()
+    text = str(text or "")
+    return _normalized(text) if len(text) <= 1024 else _normalize(text)
+
+
+@lru_cache(maxsize=512)
+def _normalized(text: str) -> str:
+    return _normalize(text)
+
+
+def _normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text).casefold()
     text = "".join(c for c in text if not unicodedata.combining(c))
     text = re.sub(r"['’]", "", text)
     return " ".join(re.sub(r"[\W_]+", " ", text).split())
@@ -104,12 +120,37 @@ def _author_names(book: dict) -> tuple[str, ...]:
 
 
 def _delimited_metadata(raw: str, title: str, names: tuple[str, ...]) -> str:
+    # Bound nested metadata work. Very long/complex subjects retain unresolved
+    # text for review instead of spending quadratic work reconstructing offsets.
+    if len(raw) > 4096 or len(_GROUP.findall(raw)) > 16:
+        return raw
+    protected = list(_phrase(title).finditer(normalize(raw))) if title else []
     def group(match):
         content = normalize(match[1])
-        if title and _phrase(title).search(content):
+        prefix = normalize(raw[:match.start()]) if protected else ""
+        start = len(prefix) + bool(prefix)
+        stop = start + len(content)
+        if any(start >= span.start() and stop <= span.end() for span in protected):
             return match[0]
         return " " if not _metadata(match[1], names, delimited=True) else match[0]
-    return re.sub(r"[\[(]([^\[\]()]+)[\])]", group, raw)
+    return _GROUP.sub(group, raw)
+
+
+def _author_credit_metadata(raw: str, book: dict, title: str) -> str:
+    if "by" in title.split():
+        return raw  # preserve intrinsic role words in canonical titles
+    authors = [name.split() for name in _author_names(book)]
+    def credit(match):
+        text = match[1]
+        end = _AUTHOR_END.search(text)
+        stop = end.start() if end else len(text)
+        people = [normalize(p).split() for p in re.split(r",|&|\band\b", text[:stop], flags=re.I)]
+        known = any(person == author or (len(person) <= 5 and len(author) >= 2 and len(person) >= 2
+                    and person[0] == author[0] and person[-1] == author[-1]) for person in people for author in authors)
+        if known and all(1 <= len(person) <= 6 and all(word.isalpha() for word in person) for person in people):
+            return " " + text[stop:]
+        return match[0]
+    return _AUTHOR_CREDIT.sub(credit, raw)
 
 
 def assess(book: dict, item: dict) -> dict:
@@ -121,11 +162,22 @@ def assess(book: dict, item: dict) -> dict:
     narrators = [normalize(n) for n in [*(book.get("narrators") or []), *(item.get("narrators") or [])] if isinstance(n, str) and normalize(n)]
     names = tuple(sorted({*_author_names(book), *_series_names(book), *narrators,
                           " and ".join(narrators), " ".join(narrators)} - {""}, key=len, reverse=True))
-    raw = _delimited_metadata(raw, title, names)
+    for _ in range(2):
+        cleaned = _delimited_metadata(raw, title, names)
+        if cleaned == raw:
+            break
+        raw = cleaned
+    raw = _author_credit_metadata(raw, book, title)
     # Subject envelope markers are recognized only at the start, never as title
     # words in the middle or at the end of an otherwise unexplained name.
-    raw = re.sub(r"^(?:(?:re|req|as\s*req|tia)\b[\W_]*)+", "", raw, flags=re.I)
-    raw = re.sub(r"\.(?:" + "|".join(sorted(_FORMATS, key=len, reverse=True)) + r")(?!\w)", " ", raw, flags=re.I)
+    for _ in range(8):
+        if title and _phrase(title).match(normalize(raw)):
+            break
+        envelope = _ENVELOPE.match(raw)
+        if not envelope:
+            break
+        raw = raw[envelope.end():]
+    raw = _EXTENSION.sub(" ", raw)
     if "audiobook" not in title.split():
         raw = re.sub(r"(?<=[._])audiobook(?=[._])", " ", raw, flags=re.I)
     text = normalize(raw)
