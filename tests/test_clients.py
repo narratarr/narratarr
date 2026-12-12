@@ -141,6 +141,50 @@ async def test_qbittorrent_keeps_seeding(isolated_data):
     assert done["download_client"] == "qbittorrent" and done["client_job_id"] == HASH
 
 
+V2_HASH = "0bde62057ac71d789d9a4f12707923cec51f9ee51dadf814c673f737ce855af4"
+
+
+class FakeHybridQbit(FakeQbit):
+    """A hybrid torrent: filed under its v1 hash at first, then under the v2 hash once its details are in."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/torrents/delete":
+            self.deleted = parse_qs(request.content.decode())["hashes"]
+            return httpx.Response(200)
+        resp = super().__call__(request)
+        if request.url.path != "/api/v2/torrents/info" or resp.status_code != 200:
+            return resp
+        t = resp.json()[0] | {"infohash_v1": HASH, "infohash_v2": "", "tags": "narratarr-1"}
+        if self.polls > 1:
+            t |= {"hash": V2_HASH[:40], "infohash_v2": V2_HASH}
+        other = {"hash": "f" * 40, "infohash_v1": "f" * 40, "infohash_v2": "", "state": "error", "tags": ""}
+        asked = request.url.params.get("hashes")
+        return httpx.Response(200, json=[x for x in (other, t) if asked in (None, x["hash"])
+                                         and request.url.params.get("tag", "") in x["tags"]])
+
+
+async def test_qbittorrent_follows_a_hybrid_torrent_to_its_new_hash(isolated_data):
+    use("qbittorrent", url="http://qbit:8080", username="admin", password="pw")
+    book = torrent_book()
+    await Worker(transport=httpx.MockTransport(FakeHybridQbit(finished_download(isolated_data)))).process(book["id"])
+    done = db.get(book["id"])
+    assert done["status"] == "completed", done["error"]
+    assert (Path(done["path"]) / "Dune.m4b").read_bytes() == b"audio"
+
+
+async def test_qbittorrent_removes_a_hybrid_torrent_by_its_new_hash(isolated_data):
+    from narratarr.qbittorrent import QBittorrent
+
+    fake = FakeHybridQbit(isolated_data)
+    fake.polls = 5
+    async with QBittorrent("http://q:8080", "admin", "pw", transport=httpx.MockTransport(fake)) as q:
+        assert await q.job("a" * 40) is None  # one it really doesn't have
+        await q.delete(HASH, tag="narratarr-2")
+        assert not fake.deleted  # another book's torrent is left alone
+        await q.delete(HASH, tag="narratarr-1")
+    assert fake.deleted == [V2_HASH[:40]]
+
+
 async def test_qbittorrent_bad_password(isolated_data):
     use("qbittorrent", url="http://qbit:8080", username="admin", password="nope")
     book = torrent_book()

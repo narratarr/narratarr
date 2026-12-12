@@ -97,11 +97,26 @@ class QBittorrent:
             await asyncio.sleep(0.5)
         raise QBittorrentError("qBittorrent accepted the torrent but it never showed up in its list.")
 
-    async def job(self, torrent_hash: str) -> Job | None:
+    async def _find(self, torrent_hash: str) -> dict | None:
+        """The torrent with this hash, even if qBittorrent has since filed it under another one.
+
+        A hybrid (v1 + v2) torrent added by magnet starts out under its v1 hash. Once its details
+        arrive from peers, qBittorrent files it under the (shortened) v2 hash, and asking for the
+        v1 hash finds nothing. Every torrent still lists both, so look through them before giving up.
+        """
         found = (await self._call("GET", "/api/v2/torrents/info", params={"hashes": torrent_hash})).json()
-        if not found:
+        if found:
+            return found[0]
+        want = torrent_hash.lower()
+        for t in (await self._call("GET", "/api/v2/torrents/info")).json():
+            if want and want in ((t.get("infohash_v1") or "").lower(), (t.get("infohash_v2") or "").lower()[:40]):
+                return t
+        return None
+
+    async def job(self, torrent_hash: str) -> Job | None:
+        t = await self._find(torrent_hash)
+        if t is None:
             return None
-        t = found[0]
         state = t.get("state", "")
         progress = float(t.get("progress") or 0) * 100
         if state in ("error", "missingFiles"):
@@ -129,11 +144,13 @@ class QBittorrent:
 
         A torrent the user already had, or that another book is waiting on, is left alone.
         """
-        found = (await self._call("GET", "/api/v2/torrents/info", params={"hashes": torrent_hash})).json()
-        tags = {t.strip() for t in ((found[0].get("tags") or "") if found else "").split(",")}
+        found = await self._find(torrent_hash)
+        tags = {t.strip() for t in ((found.get("tags") or "") if found else "").split(",")}
         if tag and tag not in tags:
             return
         files = files and any(t.startswith("narratarr-") for t in tags)
         await self._call(
-            "POST", "/api/v2/torrents/delete", data={"hashes": torrent_hash, "deleteFiles": str(files).lower()}
+            "POST", "/api/v2/torrents/delete", data={
+                "hashes": (found or {}).get("hash") or torrent_hash, "deleteFiles": str(files).lower(),
+            }
         )
