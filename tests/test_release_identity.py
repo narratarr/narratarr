@@ -172,3 +172,29 @@ def test_narrator_hints_retain_their_provenance(structured, expected):
         item["narrators"] = ["Lena Stone"]
     result = release_analysis.analyze(BOOK, item)
     assert result["narrator_evidence"] == expected
+
+
+@pytest.mark.parametrize("word", ["1984", "Opus", "English"])
+def test_identical_canonical_bracket_text_is_a_positive_match(word):
+    book = {**BOOK, "title": f"A Quiet Harbor ({word})"}
+    assert wanted.match(book, {"release": f"Lena Stone - A Quiet Harbor ({word}) [M4B]"}) == 100
+
+
+def test_intrinsic_re_prefix_survives_subject_envelope_cleanup():
+    book = {**BOOK, "title": "Re: The Harbor"}
+    for prefix in ("", "REQ: "):
+        assert wanted.match(book, {"release": f"{prefix}Re: The Harbor by Lena Stone [EPUB]"}) == 100
+
+
+@pytest.mark.parametrize("credits", ["Jo North, Lena Stone", "Lena Stone, Jo North", "Lena M. Stone"])
+def test_explicit_author_credit_lists_are_not_extra_title_words(credits):
+    assert wanted.match(BOOK, {"release": f"A Quiet Harbor by {credits} [MP3]"}) == 100
+
+
+@pytest.mark.parametrize("tags", ["[ENG / DOC PDF]", "(Unabr - FLAC [2020])", "[MP3 Subtitles]", "(illus) (EPUB)"])
+def test_delimited_document_and_recording_metadata_does_not_change_identity(tags):
+    assert wanted.match(BOOK, {"release": f"Lena Stone - A Quiet Harbor {tags}"}) == 100
+
+
+def test_unknown_text_after_an_author_is_still_reviewed():
+    assert wanted.match(BOOK, {"release": "A Quiet Harbor by Lena Stone Companion"}) < wanted.AUTO_MATCH
