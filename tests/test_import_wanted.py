@@ -172,6 +172,54 @@ def test_a_collection_is_not_the_first_book():
     assert wanted.match(book, {"release": "Brandon Sanderson - Stormlight Archive Books 1-4"}) < 60
 
 
+MASK_OF_FEAR = {"title": "Star Wars: The Mask of Fear (Reign of the Empire)", "author": "Alexander Freed",
+                "series": [{"title": "Star Wars: Reign of the Empire", "sequence": "1"}]}
+
+
+@pytest.mark.parametrize("title, series, find, needed", [
+    # Led by its franchise: the series is narrower than what's before the colon.
+    (MASK_OF_FEAR["title"], [("Star Wars: Reign of the Empire", "1")], "The Mask of Fear", ""),
+    ("Star Wars: Dark Force Rising: The Thrawn Trilogy, Book 2",
+     [("Star Wars: Legends", ""), ("Star Wars: The Thrawn Trilogy - Legends", "2")], "Dark Force Rising", ""),
+    ("Dune: The Butlerian Jihad", [("The Dune Sequence", "1"), ("DUNE: Legends of Dune", "1")], "The Butlerian Jihad", ""),
+    ("Doctor Who: Scratchman", [], "Scratchman", ""),  # no series to go by
+    # Led by its series.
+    ("Star Wars: The High Republic: Into the Dark", [("Star Wars: The High Republic", "")], "Into the Dark", ""),
+    ("Thrawn: Alliances (Star Wars)", [("Star Wars: Thrawn", "2"), ("Star Wars", "30")], "Alliances", ""),
+    ("Halo: First Strike", [("Halo", "3")], "First Strike", ""),
+    ("Halo: The Fall of Reach", [("Halo", "1")], "Halo", "The Fall of Reach"),
+    # The title comes first, as it usually does.
+    ("The Final Empire: Mistborn, Book 1", [("The Mistborn Saga", "1")], "The Final Empire", ""),
+    ("Rogue One: A Star Wars Story", [("Star Wars", "32")], "Rogue One", ""),
+    ("Dune: Deluxe Edition", [("Dune", "1")], "Dune", ""),
+    ("Dungeon Crawler Carl: A LitRPG/Gamelit Adventure", [("Dungeon Crawler Carl", "1")], "Dungeon Crawler Carl", ""),
+    ("Sapiens: A Brief History of Humankind", [], "Sapiens", ""),
+    ("Star Wars", [("Star Wars", "1")], "Star Wars", ""),
+])
+def test_the_title_to_look_for(title, series, find, needed):
+    book = {"title": title, "series": [{"title": t, "sequence": n} for t, n in series]}
+    assert wanted._split_title(book) == (find, needed)
+
+
+def test_another_book_in_the_franchise_is_not_a_match():
+    for right in ({"release": "Alexander Freed - Star Wars - The Mask of Fear [M4B]"},
+                  {"release": "Star Wars: Reign of the Empire 01 - The Mask of Fear by Alexander Freed"},
+                  {"title": "Star Wars: The Mask of Fear", "author": "Alexander Freed"},
+                  {"title": "The Mask of Fear", "author": "Alexander Freed"}):
+        assert wanted.match(MASK_OF_FEAR, right) == 100, right
+    for other in ({"release": "Star Wars [Alphabet Squadron] - Alexander Freed 2019"},
+                  {"release": "Rogue One_ A Star Wars Story by Alexander Freed EPUB"},
+                  {"title": "Star Wars: Shadow Fall", "author": "Alexander Freed"}):
+        assert wanted.match(MASK_OF_FEAR, other) < 60, other
+
+
+def test_book_one_named_after_its_series_needs_its_own_title_too():
+    book = {"title": "Halo: The Fall of Reach", "author": "Eric Nylund", "series": [{"title": "Halo", "sequence": "1"}]}
+    assert wanted.match(book, {"release": "Eric Nylund - Halo - The Fall of Reach [M4B]"}) == 100
+    # Still offered to a person, just not picked automatically.
+    assert 60 <= wanted.match(book, {"release": "Eric Nylund - Halo - First Strike [M4B]"}) < wanted.AUTO_MATCH
+
+
 def fake_prowlarr(releases):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "prowlarr":
@@ -192,6 +240,18 @@ def prowlarr_net(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real(*a, **{**kw, "transport": transport}))
     config.update({"prowlarr_url": PROWLARR, "prowlarr_api_key": "K", "sabnzbd_url": "http://sab", "sabnzbd_api_key": "S"})
     return releases
+
+
+async def test_search_asks_for_the_title_not_the_franchise(monkeypatch, prowlarr_net):
+    asked = []
+
+    async def search(self, query, *a, **kw):
+        asked.append(query)
+        return type("Page", (), {"items": []})()
+
+    monkeypatch.setattr(prowlarr.Prowlarr, "search", search)
+    await wanted.find_releases(MASK_OF_FEAR)
+    assert asked == ["The Mask of Fear Alexander Freed"]
 
 
 async def test_auto_search_grabs_the_right_release(prowlarr_net):
