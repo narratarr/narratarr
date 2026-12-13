@@ -49,6 +49,39 @@ def main_title(title: str) -> str:
     return re.split(r"\s*[:(\[]|\s+-\s+", title, maxsplit=1)[0].strip() or title
 
 
+# Names that are only ever a franchise, for books whose series isn't known.
+_FRANCHISES = {"star wars", "star trek", "doctor who", "warhammer 40 000", "warhammer 40k", "forgotten realms",
+               "dragonlance"}
+# What follows the colon when it says what kind of book this is, not what it's called.
+_DESCRIPTION = re.compile(r"an? .*\b(?:novel|novella|story|adventure|thriller|mystery|romance|memoir)"
+                          r"|(?:book|bk|vol|volume|part|no|number) \w+|.*\bedition|unabridged|abridged")
+
+
+def _split_title(book: dict) -> tuple[str, str]:
+    """(the title to look for, what else has to be in a release for it to be this book).
+
+    Usually what's before the colon is the title, and nothing else is needed. But a name can lead with its
+    franchise or series: "Star Wars: The Mask of Fear" isn't called "Star Wars", and every Star Wars book by
+    the same author would match that. The book's series tells the two apart: "Star Wars: Reign of the Empire"
+    makes Star Wars a franchise, and book 3 of "Halo" isn't called "Halo". Book 1 (or a book with no number)
+    often does share its series' name, so that name stays, and the rest has to be in the release too."""
+    title = book["title"]
+    parts = [p.strip() for p in clean_title(title).split(":") if normalize(p)]
+    series = [([normalize(p) for p in (s.get("title") or "").split(":") if normalize(p)], _number(s.get("sequence") or ""))
+              for s in book.get("series") or [] if isinstance(s, dict)]
+    for i in range(len(parts) - 1, 0, -1):
+        lead, rest = [normalize(p) for p in parts[:i]], ": ".join(parts[i:])
+        if _DESCRIPTION.fullmatch(normalize(rest)):
+            continue
+        own = main_title(rest)
+        if lead[-1] in _FRANCHISES or any(len(names) > i and names[:i] == lead for names, _ in series):
+            return own, ""
+        places = [place for names, place in series if names[-i:] == lead]  # "Thrawn" is "Star Wars: Thrawn" too
+        if places:
+            return (own, "") if i > 1 or any(p not in ("", "1") for p in places) else (main_title(title), own)
+    return main_title(title), ""
+
+
 def first_author(author: str) -> str:
     return re.split(r",|&| and ", author or "", maxsplit=1)[0].strip()
 
@@ -108,10 +141,14 @@ def _number_cap(book: dict, item: dict, title: str) -> int:
 
 def match(book: dict, item: dict) -> int:
     """0-100: how sure we are that a search result is this book."""
-    title = normalize(main_title(book["title"]))
+    own, needed = _split_title(book)
+    title, needed = normalize(own), normalize(needed)
     author = normalize(first_author(book["author"]))
     if item.get("author"):
-        t = fuzz.token_set_ratio(title, normalize(main_title(item["title"])))
+        theirs = normalize(main_title(item["title"]))
+        if title != normalize(main_title(book["title"])):  # its name may lead with the franchise as well
+            theirs = normalize(clean_title(item["title"]))
+        t = fuzz.token_set_ratio(title, theirs)
         a = fuzz.token_set_ratio(author, normalize(item["author"])) if author else 50
     else:  # Prowlarr releases are just a name: "Author - Title (Year) [M4B]"
         text = normalize(item.get("release") or item.get("title") or "")
@@ -121,6 +158,8 @@ def match(book: dict, item: dict) -> int:
     if t < 70:
         return round(t * 0.6)
     score = min(round(0.7 * t + 0.3 * a), _number_cap(book, item, title))
+    if needed and fuzz.partial_ratio(needed, normalize(item.get("release") or item.get("title") or "")) < 85:
+        score = min(score, AUTO_MATCH - 1)  # maybe another book in the series: left for a person to pick
     return min(score, 75) if author and a < 75 else score  # the right title by someone else isn't a match
 
 
@@ -145,7 +184,7 @@ async def find_releases(book: dict) -> list[dict]:
     """Search everywhere a book could come from; best candidates first."""
     s = config.load()
     kind = kind_of(book)
-    title, author = main_title(book["title"]), first_author(book["author"])
+    title, author = _split_title(book)[0], first_author(book["author"])
     query = f"{title} {author}".strip()
     wanted_languages = languages.parse(s.languages)
     jobs = {}
