@@ -148,6 +148,19 @@ async def test_qbittorrent_bad_password(isolated_data):
     assert "password" in db.get(book["id"])["error"]
 
 
+async def test_qbittorrent_says_so_when_it_already_has_the_torrent(isolated_data):
+    class Duplicate(FakeQbit):
+        def __call__(self, request):
+            resp = super().__call__(request)
+            return httpx.Response(409) if request.url.path == "/api/v2/torrents/add" else resp
+
+    use("qbittorrent", url="http://qbit:8080", username="admin", password="pw")
+    book = torrent_book()
+    await Worker(transport=httpx.MockTransport(Duplicate(isolated_data)))._run(book["id"])
+    failed = db.get(book["id"])
+    assert failed["status"] == "failed" and "already has it" in failed["error"]
+
+
 async def test_qbittorrent_old_style_login(isolated_data):
     from narratarr.qbittorrent import QBittorrent
 

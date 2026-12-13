@@ -68,6 +68,11 @@ class QBittorrent:
             raise QBittorrentError("qBittorrent needs a username and password. Add them in Settings.")
         if resp.status_code == 404:
             raise QBittorrentError("That address doesn't look like qBittorrent's Web UI. Check it in Settings.")
+        if resp.status_code == 409 and path == "/api/v2/torrents/add":  # 5.x; older versions answer "Fails."
+            raise QBittorrentError(
+                "qBittorrent didn't add this torrent, most likely because it already has it. Look for it there, "
+                "or pick another release."
+            )
         if resp.status_code >= 400:
             raise QBittorrentError(f"qBittorrent returned an error ({resp.status_code}).")
         return resp
