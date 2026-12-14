@@ -5,22 +5,24 @@ import re
 
 from . import release_titles
 
+_CHAPTERED = re.compile(r"\(\s*chaptered\s*\)|\[\s*chaptered\s*\]", re.I)
+
 
 def _remove(text: str, phrase: str) -> str:
     return re.sub(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", " ", text) if phrase else text
 
 
-def _dated_title(book: dict, item: dict, title: str, text: str) -> bool:
-    """An exact title followed by a year is a metadata lead, not proven identity.
+def _layout_title(book: dict, item: dict, title: str) -> bool:
+    """Recognize an explicit file-layout tag only for manual inspection.
 
-    Unknown publisher/credit words stay unresolved. Do not promote an extended
-    title or commentary just because the requested title occurs inside it.
+    Every other title word must still be accounted for. A year does not turn
+    arbitrary publisher, subtitle or commentary words into known metadata.
     """
-    evidence = release_titles.assess(book, item)
-    if not title or not (" " + evidence["candidate"] + " ").startswith(" " + title + " "):
+    if not title or "chaptered" in title.split():
         return False
-    match = re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", text)
-    return bool(match and re.match(r"\s+(?:19|20)\d{2}(?:\s|$)", text[match.end():]))
+    raw = item.get("release") or item.get("title") or ""
+    cleaned = _CHAPTERED.sub(" ", raw)
+    return cleaned != raw and release_titles.assess(book, {**item, "release": cleaned})["exact"]
 
 
 def recommend(book: dict, items: list[dict]) -> list[dict]:
@@ -28,7 +30,8 @@ def recommend(book: dict, items: list[dict]) -> list[dict]:
     ebook = book.get("kind") == "ebook"
     favorite = "EPUB" if ebook else "M4B"
     title = release_titles.requested_title(book)
-    wanted_names = [release_titles.normalize(n) for n in book.get("narrators", [])
+    requested = book.get("narrators") if isinstance(book.get("narrators"), list) else []
+    wanted_names = [release_titles.normalize(n) for n in requested
                     if isinstance(n, str) and release_titles.normalize(n)] if not ebook else []
     own_words = (title, release_titles.normalize(book.get("title")), *release_titles._author_names(book))
     ranked = []
@@ -43,8 +46,8 @@ def recommend(book: dict, items: list[dict]) -> list[dict]:
         for phrase in own_words:
             outside_work = _remove(outside_work, phrase)
         mention = any(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", outside_work) for name in wanted_names)
-        plausible = score >= 84 and not conflict and (
-            "title_uncertain" not in codes or (mention and _dated_title(book, item, title, text)))
+        relevant = score >= 84 and not conflict
+        plausible = relevant and ("title_uncertain" not in codes or (mention and _layout_title(book, item, title)))
         narrator = bool(analysis.get("narrator_match")) and not ebook
         edition = bool(analysis.get("requested_edition_match")) and not ebook
         lead = plausible and mention
@@ -52,8 +55,8 @@ def recommend(book: dict, items: list[dict]) -> list[dict]:
         seeds = item.get("seeders")
         alive = seeds is None or seeds > 0
         avoided = bool(item.get("failed") or item.get("turned_down"))
-        key = (bool(item.get("usable")), item.get("language_ok", True), alive, plausible, not avoided,
-               recording, analysis.get("automatic_ok", True), score >= 95, score,
+        key = (bool(item.get("usable")), item.get("language_ok", True), alive, relevant, not avoided,
+               plausible, recording, analysis.get("automatic_ok", True), score >= 95, score,
                item.get("source") in ("librivox", "oldtimeradio"),
                (item.get("format") or "").upper() == favorite, seeds if seeds is not None else 50)
 
