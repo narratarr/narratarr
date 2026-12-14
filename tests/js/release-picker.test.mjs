@@ -106,3 +106,15 @@ test('manual recommendation reasons are escaped and numeric sorts stay literal',
   assert.match(html,/Name appears; &lt;review&gt; &quot;recording&quot;/);
   assert.doesNotMatch(html,/<review>/);
 });
+
+test('a reviewable lead explains uncertainty once and retains the automatic-search warning', () => {
+  const html=render([{url:'lead',title:'Book',source:'prowlarr',match:84,usable:true,
+    recommendation:{reason:'Requested narrator name appears; title needs review'},
+    release_analysis:{edition:'unknown',narrators:[],automatic_ok:false,
+      reasons:['Complete title needs review'],
+      indicators:[{code:'title_uncertain',label:'Check the complete title',evidence:'Unresolved title text'}]}}]);
+  assert.match(html,/Requested narrator name appears; title needs review/);
+  assert.match(html,/Automatic search skips this release/);
+  assert.doesNotMatch(html,/>Check the complete title</);
+  assert.doesNotMatch(html,/Review this release: Complete title needs review/);
+});
