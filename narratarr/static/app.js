@@ -4369,7 +4369,7 @@ function releasesHTML(res) {
       <label>Sort by<select class="select" data-rel-control="sort">${options([["", "Recommended"], ["match", "Title match"], ["seeders", "Seeders: most first"], ["size_asc", "Size: smallest first"], ["size", "Size: largest first"], ["bitrate", "Bitrate: highest first"], ["bitrate_asc", "Bitrate: lowest first"]], filters.sort)}</select></label>
       <button class="btn sm" data-rel-reset>Reset</button>
     </div>
-    <p class="release-order-hint">Recommended considers your clients, languages, recording details, title match, format and seeders.</p>
+    <p class="release-order-hint">Recommended brings usable recording leads forward and keeps failed or turned-down choices available below fresh matches. Each row explains its evidence; automatic search keeps its separate safeguards.</p>
     <p class="release-summary" role="status" tabindex="-1">${matching.length > pageSize
       ? `${page * pageSize + 1}–${page * pageSize + shown.length} of ${matching.length} matching releases · ${res.items.length} found`
       : `${shown.length} of ${res.items.length} releases shown`}</p>${pagination}
@@ -4387,9 +4387,10 @@ function releasesHTML(res) {
       const hint = a => `<span title="${esc(a.evidence)}">${esc(a.label)}</span>`;
       const nameHints = hints.filter(a => a.evidence?.startsWith("Release name"));
       const indicators = hints.filter(a => !a.evidence?.startsWith("Release name")).map(hint);
+      if (r.recommendation?.reason) indicators.unshift(esc(r.recommendation.reason));
       if (nameHints.length) indicators.push(`<span>Release-name hints: ${nameHints.map(hint).join(" · ")}</span>`);
       if (analysis && !isEbook(drawerBook())) {
-        if (analysis.edition === "unknown" && !analysis.edition_name) indicators.unshift("Edition unknown");
+        if (!r.recommendation && analysis.edition === "unknown" && !analysis.edition_name) indicators.unshift("Edition unknown");
         if (analysis.narrators?.length) indicators.unshift(`${analysis.narrator_evidence === "source" ? "Source lists narrator" : analysis.narrator_evidence === "name" ? "Name credits narrator" : "Narrator indicated"}: ${esc(analysis.narrators.join(", "))}`);
       }
       for (const duplicate of r.duplicates || (r.duplicate ? [r.duplicate] : [])) indicators.push(`<span title="${duplicate.kind === "hash" ? "Matching torrent info hash; recording edition remains unverified." : "Similar title match, format and displayed size; content has not been verified."}">${duplicate.kind === "hash" ? "Same torrent" : "Possible duplicate"} #${esc(duplicate.group.split("-").pop())} · ${duplicate.count} results</span>`);

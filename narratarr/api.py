@@ -30,7 +30,7 @@ from . import (apiv1, audible, audiobookshelf, auth, brave, config, db, download
                routing, search, tokens, updates, users, wanted)
 from .audiobookshelf import Audiobookshelf, AudiobookshelfError
 from .downloaders import ClientError
-from . import alldebrid, hardcover, languages, notify, tidy
+from . import alldebrid, hardcover, languages, notify, release_ranking, tidy
 from .alldebrid import AllDebrid, AllDebridError
 from . import torbox
 from .premiumize import Premiumize, PremiumizeError
@@ -918,10 +918,11 @@ async def releases(book_id: int):
     for item in found:  # so nobody picks a release that already failed for this book without knowing
         item["failed"] = wanted.failed_release(book, item) or ""
         item["turned_down"] = item["url"] in turned_down
+    found = release_ranking.recommend(book, found)
     # The picker needs listing facts, not per-file URLs or full descriptions.
     fields = {"url", "title", "author", "source", "indexer", "protocol", "format", "bitrate", "size", "posted",
               "seeders", "release", "language", "language_ok", "match", "usable", "release_analysis",
-              "duplicate", "duplicates", "failed", "turned_down"}
+              "duplicate", "duplicates", "failed", "turned_down", "recommendation"}
     return {"items": [{k: v for k, v in item.items() if k in fields} for item in found], "auto_match": wanted.AUTO_MATCH}
 
 
