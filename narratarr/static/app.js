@@ -4386,7 +4386,8 @@ function releasesHTML(res) {
       const hints = analysis?.indicators || [];
       const hint = a => `<span title="${esc(a.evidence)}">${esc(a.label)}</span>`;
       const nameHints = hints.filter(a => a.evidence?.startsWith("Release name"));
-      const indicators = hints.filter(a => !a.evidence?.startsWith("Release name")).map(hint);
+      const titleReviewExplained = r.recommendation?.reason?.toLowerCase().includes("title needs review");
+      const indicators = hints.filter(a => !a.evidence?.startsWith("Release name") && !(titleReviewExplained && a.code === "title_uncertain")).map(hint);
       if (r.recommendation?.reason) indicators.unshift(esc(r.recommendation.reason));
       if (nameHints.length) indicators.push(`<span>Release-name hints: ${nameHints.map(hint).join(" · ")}</span>`);
       if (analysis && !isEbook(drawerBook())) {
@@ -4395,7 +4396,7 @@ function releasesHTML(res) {
       }
       for (const duplicate of r.duplicates || (r.duplicate ? [r.duplicate] : [])) indicators.push(`<span title="${duplicate.kind === "hash" ? "Matching torrent info hash; recording edition remains unverified." : "Similar title match, format and displayed size; content has not been verified."}">${duplicate.kind === "hash" ? "Same torrent" : "Possible duplicate"} #${esc(duplicate.group.split("-").pop())} · ${duplicate.count} results</span>`);
       const manual = analysis?.automatic_ok === false
-        ? `<small class="rel-review" title="${esc(analysis.reasons.join("; "))}">Review this release: ${esc(analysis.reasons.join(" · "))}. Automatic search skips this release.</small>` : "";
+        ? `<small class="rel-review" title="${esc(analysis.reasons.join("; "))}">${r.recommendation ? "" : `Review this release: ${esc(analysis.reasons.join(" · "))}. `}Automatic search skips this release.</small>` : "";
       const dim = r.failed || r.turned_down ? "spent" : r.language_ok === false ? "other-lang" : "";
       return `<div class="rel ${dim}" ${r.language_ok === false && !dim.includes("spent") ? 'title="Not in your languages: automatic search skips it, but you can still grab it"' : ""}>
         <div class="rel-main"><b title="${esc(r.release || r.title)}">${esc(r.release || r.title)}</b>
