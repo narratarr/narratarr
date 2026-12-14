@@ -60,16 +60,16 @@ def recommend(book: dict, items: list[dict]) -> list[dict]:
                item.get("source") in ("librivox", "oldtimeradio"),
                (item.get("format") or "").upper() == favorite, seeds if seeds is not None else 50)
 
-        if item.get("failed"):
-            reason = "Failed before; available for manual retry"
-        elif item.get("turned_down"):
-            reason = "Previously turned down; available for manual selection"
-        elif not item.get("usable"):
+        if not item.get("usable"):
             reason = "No configured download client"
         elif item.get("language_ok") is False:
             reason = "Outside your preferred languages"
         elif not alive:
             reason = "No seeders reported"
+        elif item.get("failed"):
+            reason = "Failed before; available for manual retry"
+        elif item.get("turned_down"):
+            reason = "Previously turned down; available for manual selection"
         elif conflict:
             reason = next(reason for reason in reasons if reason != "Complete title needs review")
         else:
