@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 
 from rapidfuzz import fuzz
 
-from . import audible, config, db, downloaders, ebooks, languages, notify
+from . import audible, config, db, downloaders, ebooks, languages, notify, release_analysis, release_titles
 from .search import clean_title, normalize
 from .sources import CATALOGS, ProwlarrError, TorznabError, ebook_indexers, ebook_torznab, get_source
 
@@ -86,6 +86,8 @@ def _number_cap(book: dict, item: dict, title: str) -> int:
     own = re.findall(r"\d+", title)
     if any(n not in words for n in own):
         return 70
+    raw = release_titles.without_track_numbers(raw)
+    words = release_titles.normalize(raw).split()
     found = {_number(a or b) for a, b in _MARKER.findall(raw)}
     tw = title.split()
     for i in range(len(words) - len(tw)):
@@ -102,25 +104,38 @@ def _number_cap(book: dict, item: dict, title: str) -> int:
     if not found:
         return 100
     if want:
-        return 100 if want in found else 70
+        return 100 if found <= {want} else 70
     return 100 if found <= {"1"} else 80
 
 
-def match(book: dict, item: dict) -> int:
-    """0-100: how sure we are that a search result is this book."""
-    title = normalize(main_title(book["title"]))
-    author = normalize(first_author(book["author"]))
+def match(book: dict, item: dict, *, title_evidence: dict | None = None) -> int:
+    """Title/author similarity; unresolved complete-title matches require review."""
+    evidence = release_titles.assess(book, item) if title_evidence is None else title_evidence
+    title = evidence["title"]
+    if not title:
+        return 0
+    author = release_titles.normalize(first_author(book["author"]))
+    t = evidence["similarity"]
     if item.get("author"):
-        t = fuzz.token_set_ratio(title, normalize(main_title(item["title"])))
-        a = fuzz.token_set_ratio(author, normalize(item["author"])) if author else 50
+        a = fuzz.token_set_ratio(author, release_titles.normalize(item["author"])) if author else 50
     else:  # Prowlarr releases are just a name: "Author - Title (Year) [M4B]"
-        text = normalize(item.get("release") or item.get("title") or "")
-        t = fuzz.partial_ratio(title, text) if len(title) >= 4 else fuzz.token_set_ratio(title, text)
+        text = release_titles.normalize(item.get("release") or item.get("title") or "")
         surname = author.split()[-1] if author else ""
         a = 100 if surname and surname in text.split() else fuzz.partial_ratio(author, text) if author else 50
-    if t < 70:
-        return round(t * 0.6)
+    retrieval_only = t < 70
+    if retrieval_only:
+        # Search uses the primary title. Keep its plausible results available
+        # manually when a subtitle differs, without accepting that work identity.
+        primary = release_titles.normalize(main_title(book["title"]))
+        candidate = release_titles.normalize(main_title(item.get("title") or "")) if item.get("author") else text
+        similarity = (fuzz.token_set_ratio(primary, candidate) if item.get("author") or len(primary) < 4
+                      else fuzz.partial_ratio(primary, candidate)) if primary else 0
+        if similarity < 70:
+            return round(t * 0.6)
+        t = similarity
     score = min(round(0.7 * t + 0.3 * a), _number_cap(book, item, title))
+    if retrieval_only or evidence["review"]:
+        score = min(score, AUTO_MATCH - 1)
     return min(score, 75) if author and a < 75 else score  # the right title by someone else isn't a match
 
 
@@ -138,7 +153,10 @@ def _preference(item: dict, kind: str = "audiobook") -> tuple:
     favorite = (item.get("format") or "").upper() == ("EPUB" if kind == "ebook" else "M4B")
     seeders = item.get("seeders")
     alive = 1 if seeders is None or seeders > 0 else 0
-    return (item["match"] >= 95, alive, free, favorite, seeders if seeders is not None else 50)
+    analysis = item.get("release_analysis", {})
+    recording_evidence = int(analysis.get("requested_edition_match", False)) + int(analysis.get("narrator_match", False))
+    return (analysis.get("automatic_ok", True), item["match"] >= 95, alive, recording_evidence,
+            item["match"], free, favorite, seeders if seeders is not None else 50)
 
 
 async def find_releases(book: dict) -> list[dict]:
@@ -163,12 +181,17 @@ async def find_releases(book: dict) -> list[dict]:
         if isinstance(res, BaseException):
             errors.append(str(res) if isinstance(res, (ProwlarrError, TorznabError)) else f"Couldn't search {name}.")
             continue
-        for listing in res.items:
+        for index, listing in enumerate(res.items):
+            if index and index % 25 == 0:
+                # Keep large searches from monopolizing the API event loop.
+                await asyncio.sleep(0)
             item = {**listing.to_dict(), "source": name}
             if release_kind(item) not in ("", kind):
                 continue  # an indexer filed it under the wrong category
-            item["match"] = match(book, item)
+            title_evidence = release_titles.assess(book, item)
+            item["match"] = match(book, item, title_evidence=title_evidence)
             item["usable"] = usable(item, s)
+            item["release_analysis"] = release_analysis.analyze(book, item, title_evidence=title_evidence)
             # What language it's in, from the source or the release name (the book's own words don't count).
             item["language"] = languages.name(item.get("language")) or languages.detect(
                 item.get("release") or item.get("title") or "", ignore=f"{book['title']} {book['author']}")
@@ -178,6 +201,7 @@ async def find_releases(book: dict) -> list[dict]:
     if not found and errors:
         raise ProwlarrError(errors[0])
     found.sort(key=lambda i: (i["usable"], i["language_ok"], *_preference(i, kind)), reverse=True)
+    release_analysis.annotate_duplicates(found)
     return found
 
 
@@ -212,7 +236,8 @@ def best(found: list[dict], skip: list[str] | set[str] | tuple = (), skip_hashes
     for item in found:
         if item["url"] in skip or (skip_hashes and info_hash_of(item) in skip_hashes):
             continue
-        if item["usable"] and item.get("language_ok", True) and item["match"] >= AUTO_MATCH and item.get("seeders") != 0:
+        if (item["usable"] and item.get("language_ok", True) and item["match"] >= AUTO_MATCH
+                and item.get("seeders") != 0 and item.get("release_analysis", {}).get("automatic_ok", True)):
             return item
     return None
 
@@ -264,7 +289,9 @@ async def search_and_grab(book: dict, hold: bool = False) -> dict | None:
     if not pick:
         close = [f for f in found if f["match"] >= AUTO_MATCH]
         note = (
-            "Found matches, but none your download clients can fetch." if close
+            "Found title matches, but their recording details need review. Pick a release to check them."
+            if close and all(not f.get("release_analysis", {}).get("automatic_ok", True) for f in close)
+            else "Found matches, but none your download clients can fetch." if close
             else f"Nothing that matches yet ({len(found)} near misses)." if found else "Nothing found yet."
         )
         if not found and kind_of(book) == "ebook" and (s := config.load()).prowlarr_url and s.prowlarr_api_key:
