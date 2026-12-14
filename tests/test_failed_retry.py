@@ -174,7 +174,12 @@ def test_find_releases_marks_what_failed_and_what_was_turned_down(client, indexe
     book = downloading(status="failed", skipped_releases=["https://n.example/3"],
                        failed_releases=[{"url": "https://n.example/1", "info_hash": HASH1, "error": "Dead torrent"}])
     items = client.get(f"/api/library/{book['id']}/releases").json()["items"]
-    assert [(i["failed"], i["turned_down"]) for i in items] == [("Dead torrent", False), ("", False), ("", True)]
+    assert {i["url"]: (i["failed"], i["turned_down"]) for i in items} == {
+        "https://n.example/1": ("Dead torrent", False),
+        "https://n.example/2": ("", False),
+        "https://n.example/3": ("", True),
+    }
+    assert items[0]["url"] == "https://n.example/2"  # fresh choice first; retries stay available
 
 
 # ---- switches save as switches ---------------------------------------------------------------
