@@ -22,7 +22,7 @@ def recommend(book, items):
     return recommend(book, items)
 
 
-@pytest.mark.parametrize("name", ["A Quiet Harbor, 2020 North Press (Reader Surname) - Lena Stone [M4B]",
+@pytest.mark.parametrize("name", ["A Quiet Harbor (Chaptered) [Reader Surname] - Lena Stone [M4B]",
                                 'Lena Stone - A Quiet Harbor (2020) [Reader Surname] [Chaptered].mp3'])
 def test_narrator_name_lead_precedes_unknown_recording_but_stays_manual(name):
     generic = row("A Quiet Harbor by Lena Stone [M4B]", seeders=100)
@@ -45,6 +45,12 @@ def test_narrator_name_lead_precedes_unknown_recording_but_stays_manual(name):
     ("A Quiet Harbor Book 2, 2020 (Reader Surname) - Lena Stone [M4B]", {}),
     ("A Quiet Harbor", {"author": "Other Author", "narrators": ["Reader Surname"]}),
     ("A Quiet Harbor, 2020 (Reader Surname) - Lena Stone [M4B]", {"narrators": ["Other Reader"]}),
+    ("A Quiet Harbor, 2020: A Different Story (Reader Surname) - Lena Stone [M4B]", {}),
+    ("A Quiet Harbor, 2020 Commentary (Reader Surname) - Lena Stone [M4B]", {}),
+    ("A Quiet Harbor (2020) Study Guide (Reader Surname) - Lena Stone [M4B]", {}),
+    ("A Quiet Harbor (2020): A Critical Companion (Reader Surname) - Lena Stone [M4B]", {}),
+    ("A Quiet Harbor, 2020 Not Reader Surname - Lena Stone [M4B]", {}),
+    ("A Quiet Harbor, 2020 North Press (Reader Surname) - Lena Stone [M4B]", {}),
 ])
 def test_name_mentions_do_not_promote_different_or_conflicting_candidates(name, fields):
     generic = row("A Quiet Harbor by Lena Stone [M4B]")
@@ -66,7 +72,7 @@ def test_author_and_title_words_do_not_create_narrator_name_evidence(book, raw):
                                    {"usable": False}, {"language_ok": False}])
 def test_unavailable_or_avoided_narrator_lead_stays_below_fresh_usable_choice(state):
     generic = row("A Quiet Harbor by Lena Stone [M4B]")
-    lead = row("A Quiet Harbor, 2020 North Press (Reader Surname) - Lena Stone [M4B]", **state)
+    lead = row("A Quiet Harbor (Chaptered) [Reader Surname] - Lena Stone [M4B]", **state)
     ranked = recommend(BOOK, [lead, generic])
     assert ranked[0]["url"] == generic["url"]
     assert len(ranked) == 2
@@ -90,3 +96,19 @@ def test_ebook_recommendations_do_not_claim_audiobook_narrator_preferences():
     book = {**BOOK, "kind": "ebook"}
     item = row("A Quiet Harbor by Lena Stone [EPUB]", book=book, format="EPUB")
     assert recommend(book, [item])[0]["recommendation"]["reason"] == "Title matches; EPUB preferred"
+
+
+@pytest.mark.parametrize("narrators", [None, "Reader Surname", [], [None, "", "!!!"]])
+def test_missing_or_invalid_requested_narrators_do_not_create_name_leads(narrators):
+    book = {**BOOK, "narrators": narrators}
+    item = row("A Quiet Harbor by Lena Stone [M4B]")
+    result = recommend(book, [item])[0]
+    assert "Requested narrator" not in result["recommendation"]["reason"]
+
+
+def test_fresh_subtitle_review_precedes_failed_exact_title_but_explicit_conflicts_do_not():
+    failed = row("A Quiet Harbor by Lena Stone [M4B]", failed="Earlier failure")
+    fresh = row("A Quiet Harbor: The Lives of Sailors by Lena Stone [M4B]")
+    summary = row("A Quiet Harbor by Lena Stone [Summary] [M4B]")
+    assert fresh["match"] == 84
+    assert [r["url"] for r in recommend(BOOK, [failed, fresh, summary])] == [fresh["url"], failed["url"], summary["url"]]

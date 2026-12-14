@@ -152,7 +152,7 @@ async def test_picker_surfaces_requested_narrator_lead_without_changing_automati
         Details(url="generic", title="A Quiet Harbor", release="A Quiet Harbor by Lena Stone [M4B]",
                 format="M4B", protocol="torrent", seeders=100),
         Details(url="lead", title="A Quiet Harbor", format="M4B", protocol="torrent", seeders=10,
-                release="A Quiet Harbor, 2020 North Press (Reader Surname) - Lena Stone [M4B]"),
+                release="A Quiet Harbor (2020) [Reader Surname] [Chaptered] - Lena Stone [M4B]"),
     ])
     book = db.insert({**book_data, "source": "audible", "source_url": "https://example.org/book", "status": "wanted"})
     rows = (await api.releases(book["id"]))["items"]
