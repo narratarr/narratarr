@@ -9,6 +9,21 @@ pages; filtering and sorting always run over all results before paging. These co
 apply to this search only and do not change global preferences or automatic picks.
 Ebook searches offer ebook formats instead of audio formats.
 
+**Recommended** is an order for manual inspection, separate from automatic
+selection. Each row gives a short reason. Usable choices in your languages with
+reported availability come first; fresh plausible matches precede previously
+failed or turned-down choices. Explicit recording conflicts remain lower. Retry
+options stay visible, and choosing a numeric sort gives that literal order.
+
+A requested narrator's full name can be an inspection lead without being an
+explicit narrator credit. Such a lead needs matching title evidence and no
+explicit recording conflict. An explicit `Chaptered` layout tag can be accounted
+for in the manual order while the original title score and automatic-review
+requirement remain unchanged. Unexplained publisher, subtitle and commentary
+words are not treated as metadata just because they follow a year. Unsupported
+leads can therefore remain lower in the list. Name mentions never establish the
+recording's contents or override automatic safeguards.
+
 A **Title match** score combines title/author similarity and series-number checks.
 It is not a probability or recording verification. A requested title appearing
 inside a longer name does not establish the same work: unresolved differences

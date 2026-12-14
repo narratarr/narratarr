@@ -4,6 +4,8 @@ All notable changes to Narratarr. The app shows this under **Settings → Update
 
 ## Unreleased
 
+- **Manual recommendations explain the choice.** Useful recording-name leads can come earlier without qualifying for automatic selection. Fresh plausible choices precede failed or turned-down results, which remain available for retry. Each row explains its evidence and uncertainty; explicit numeric sorts keep their literal order.
+
 - **Choose between recordings more easily.** The release picker has search-local format and source filters, numeric sorting, and a shown/total count. Title matches are labelled separately from recording evidence; adaptations, collections, abridgement and explicit narrator conflicts are left for manual review. Explicit Special Edition and narrator evidence are preferred, and labelled summaries are held for review. Shared torrent hashes and possible duplicates are marked without removing any source; overlapping evidence stays traceable. Original release names wrap, and filtering includes results beyond the former 60-row limit. Large lists use 50-row pages and matching yields to other requests; technical audio metadata is excluded from narrator/series inference.
 
 ## 0.9.10 — 2026-12-07
