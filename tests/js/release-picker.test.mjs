@@ -98,3 +98,11 @@ test('hints visibly distinguish source narrator metadata from release-name text'
     assert.match(html,/Review this release/);
   }
 });
+
+test('manual recommendation reasons are escaped and numeric sorts stay literal', () => {
+  const items = rows.map(r=>({...r,source:'prowlarr',usable:true,recommendation:{reason:'Name appears; <review> "recording"'}}));
+  const html = render(items,{sort:'size_asc'});
+  assert.ok(html.indexOf('data-grab="0"') < html.indexOf('data-grab="1"'));
+  assert.match(html,/Name appears; &lt;review&gt; &quot;recording&quot;/);
+  assert.doesNotMatch(html,/<review>/);
+});

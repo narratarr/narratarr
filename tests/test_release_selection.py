@@ -145,6 +145,40 @@ async def test_best_uses_real_title_score_before_format_and_seeders(releases):
     assert rows[0]["url"] == "strong"
 
 
+async def test_picker_surfaces_requested_narrator_lead_without_changing_automatic_pick(releases):
+    book_data = {"title": "A Quiet Harbor", "author": "Lena Stone", "kind": "audiobook",
+                 "narrators": ["Reader Surname"]}
+    releases.extend([
+        Details(url="generic", title="A Quiet Harbor", release="A Quiet Harbor by Lena Stone [M4B]",
+                format="M4B", protocol="torrent", seeders=100),
+        Details(url="lead", title="A Quiet Harbor", format="M4B", protocol="torrent", seeders=10,
+                release="A Quiet Harbor, 2020 North Press (Reader Surname) - Lena Stone [M4B]"),
+    ])
+    book = db.insert({**book_data, "source": "audible", "source_url": "https://example.org/book", "status": "wanted"})
+    rows = (await api.releases(book["id"]))["items"]
+    assert [r["url"] for r in rows] == ["lead", "generic"]
+    assert rows[0]["match"] < wanted.AUTO_MATCH
+    assert rows[0]["release_analysis"]["automatic_ok"] is False
+    assert rows[0]["recommendation"]["reason"] == "Requested narrator name appears; title needs review"
+    assert rows[1]["recommendation"]["reason"] == "Title matches; narrator not listed"
+    automatic = await wanted.find_releases(book)
+    assert automatic[0]["url"] == "generic"
+    assert wanted.best(automatic)["url"] == "generic"
+
+
+async def test_picker_keeps_avoided_releases_for_retry_below_fresh_choices(releases):
+    releases.extend(Details(url=url, title="Neuromancer", author="William Gibson", format="M4B",
+                            protocol="torrent", seeders=100-index) for index, url in enumerate(("failed", "declined", "fresh")))
+    book = db.insert({**BOOK, "source": "audible", "source_url": "https://example.org/book", "status": "wanted",
+                      "failed_releases": [{"url": "failed", "error": "Earlier transfer failed"}],
+                      "skipped_releases": ["declined"]})
+    rows = (await api.releases(book["id"]))["items"]
+    assert [r["url"] for r in rows] == ["fresh", "failed", "declined"]
+    assert rows[1]["failed"] == "Earlier transfer failed"
+    assert rows[2]["turned_down"] is True
+    assert "retry" in rows[1]["recommendation"]["reason"]
+
+
 @pytest.mark.parametrize("structured", [False, True])
 async def test_uncertain_subtitle_variants_remain_manual_candidates(releases, structured):
     book = {"title": "A Quiet Harbor: Ships and Trade Across the Northern Coast",
