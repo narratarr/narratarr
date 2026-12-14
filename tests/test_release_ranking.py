@@ -112,3 +112,9 @@ def test_fresh_subtitle_review_precedes_failed_exact_title_but_explicit_conflict
     summary = row("A Quiet Harbor by Lena Stone [Summary] [M4B]")
     assert fresh["match"] == 84
     assert [r["url"] for r in recommend(BOOK, [failed, fresh, summary])] == [fresh["url"], failed["url"], summary["url"]]
+
+
+@pytest.mark.parametrize("state", [{"failed": "Earlier failure"}, {"turned_down": True}])
+def test_disabled_retry_explains_the_missing_client(state):
+    item = row("A Quiet Harbor by Lena Stone [M4B]", usable=False, **state)
+    assert recommend(BOOK, [item])[0]["recommendation"]["reason"] == "No configured download client"
